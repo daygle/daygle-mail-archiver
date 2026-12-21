@@ -94,6 +94,7 @@
                avoid rendering inline auth error blocks which duplicate messages #}
             
             <form method="post" class="auth-form">
+                <input type="hidden" name="csrf_token" value="{{ request.session.get('csrf_token', '') }}">
                 {% set _lang = request.session.get('language', 'en') %}
                 <div class="form-group">
                     <select id="language" name="language" class="form-select">

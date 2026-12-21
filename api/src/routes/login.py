@@ -234,7 +234,8 @@ def login_submit(request: Request, username: str = Form(...), password: str = Fo
         user = query("""
             SELECT id, username, password_hash, date_format, time_format,
                    timezone, theme_preference, enabled,
-                   failed_login_attempts, locked_until, avatar_color, language
+                   failed_login_attempts, locked_until, avatar_color, language,
+                   session_version
             FROM users
             WHERE username = :u
         """, {"u": username}).mappings().first()
@@ -309,6 +310,7 @@ def login_submit(request: Request, username: str = Form(...), password: str = Fo
 
             request.session["user_id"] = user["id"]
             request.session["username"] = user["username"]
+            request.session["session_version"] = int(user.get("session_version") or 0)
             request.session["date_format"] = user["date_format"] or "%d/%m/%Y"
             request.session["time_format"] = user["time_format"] or "%H:%M"
             request.session["timezone"] = user["timezone"] or "Australia/Melbourne"
@@ -372,7 +374,7 @@ def login_submit(request: Request, username: str = Form(...), password: str = Fo
 # ---------------------------------------------------------
 # LOGOUT
 # ---------------------------------------------------------
-@router.get("/logout")
+@router.post("/logout")
 def logout(request: Request):
     request.session.clear()
     return RedirectResponse("/login", status_code=303)
@@ -511,7 +513,9 @@ def reset_password_submit(request: Request, token: str = Form(...), password: st
         execute(
             """
             UPDATE users
-            SET password_hash = :h, password_reset_token = NULL, password_reset_expires = NULL, failed_login_attempts = 0, locked_until = NULL
+            SET password_hash = :h, password_reset_token = NULL, password_reset_expires = NULL,
+                failed_login_attempts = 0, locked_until = NULL,
+                session_version = session_version + 1
             WHERE id = :id
             """,
             {"h": hash_pw, "id": user["id"]},

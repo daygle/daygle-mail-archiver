@@ -16,6 +16,7 @@ from .routes import (
 from .utils.logger import log
 from .utils.config import get_config
 from .utils.db import query, execute
+from .utils.security_middleware import SecurityMiddleware
 
 # ---------------------------------------------------------
 # Helper: Extract client IP safely (proxy-aware)
@@ -73,6 +74,10 @@ app.add_middleware(
 # working unchanged.
 # ---------------------------------------------------------
 _session_https_only = (get_config("SESSION_HTTPS_ONLY", "false") or "false").strip().lower() in ("1", "true", "yes", "on")
+
+# Added before SessionMiddleware so SessionMiddleware is the outer layer and
+# the security middleware can read and update request.session.
+app.add_middleware(SecurityMiddleware)
 
 app.add_middleware(
     SessionMiddleware,

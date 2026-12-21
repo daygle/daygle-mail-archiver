@@ -178,11 +178,15 @@ def change_password(
 
     try:
         hash_pw = bcrypt.hashpw(new_password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
-        execute("""
+        result = execute("""
             UPDATE users
-            SET password_hash = :h
+            SET password_hash = :h, session_version = session_version + 1
             WHERE id = :id
+            RETURNING session_version
         """, {"h": hash_pw, "id": user_id})
+        row = result.fetchone()
+        if row is not None:
+            request.session["session_version"] = int(row[0])
 
         log("warning", "Security", f"User '{username}' changed their password")
         flash(request, _("Password changed successfully."), "success")

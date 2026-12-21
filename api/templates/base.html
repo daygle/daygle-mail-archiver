@@ -4,6 +4,66 @@
     <title>{{ gettext("Daygle Mail Archiver") }}</title>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="csrf-token" content="{{ request.session.get('csrf_token', '') }}">
+    <script>
+        (function () {
+            var token = {{ request.session.get('csrf_token', '')|tojson }};
+            window.__csrfToken = token;
+
+            function isSameOriginAction(form) {
+                var action = form.getAttribute('action');
+                if (!action) return true;
+                try {
+                    return new URL(action, window.location.href).origin === window.location.origin;
+                } catch (e) {
+                    return false;
+                }
+            }
+
+            function ensureCsrfField(form) {
+                if (!form || !token) return;
+                if ((form.getAttribute('method') || 'get').toUpperCase() !== 'POST') return;
+                if (!isSameOriginAction(form)) return;
+                if (form.querySelector('input[name="csrf_token"]')) return;
+                var input = document.createElement('input');
+                input.type = 'hidden';
+                input.name = 'csrf_token';
+                input.value = token;
+                form.appendChild(input);
+            }
+
+            document.addEventListener('submit', function (event) {
+                ensureCsrfField(event.target);
+            }, true);
+
+            var nativeSubmit = HTMLFormElement.prototype.submit;
+            HTMLFormElement.prototype.submit = function () {
+                ensureCsrfField(this);
+                return nativeSubmit.apply(this, arguments);
+            };
+
+            var nativeFetch = window.fetch;
+            window.fetch = function (input, init) {
+                init = init ? Object.assign({}, init) : {};
+                var method = (init.method || (input && input.method) || 'GET').toUpperCase();
+                if (['POST', 'PUT', 'PATCH', 'DELETE'].indexOf(method) !== -1) {
+                    var url = typeof input === 'string' ? input : (input && input.url);
+                    var sameOrigin = true;
+                    try {
+                        sameOrigin = !url || new URL(url, window.location.href).origin === window.location.origin;
+                    } catch (e) {
+                        sameOrigin = false;
+                    }
+                    if (sameOrigin && token) {
+                        var headers = new Headers(init.headers || (input && input.headers) || {});
+                        if (!headers.has('X-CSRF-Token')) headers.set('X-CSRF-Token', token);
+                        init.headers = headers;
+                    }
+                }
+                return nativeFetch.call(this, input, init);
+            };
+        })();
+    </script>
     <link rel="icon" type="image/png" href="/static/daygle.png">
     <link rel="stylesheet" href="/static/vendor/fontawesome/all.min.css">
     <link rel="stylesheet" href="/static/vendor/bootstrap/bootstrap.min.css">
@@ -209,10 +269,13 @@
                                 <span>{{ gettext('Change Password') }}</span>
                             </a>
                             <div class="dropdown-divider"></div>
-                            <a href="/logout" class="dropdown-item">
-                                <i class="fas fa-right-from-bracket"></i>
-                                <span>{{ gettext('Logout') }}</span>
-                            </a>
+                            <form method="post" action="/logout" style="margin: 0;">
+                                <input type="hidden" name="csrf_token" value="{{ request.session.get('csrf_token', '') }}">
+                                <button type="submit" class="dropdown-item">
+                                    <i class="fas fa-right-from-bracket"></i>
+                                    <span>{{ gettext('Logout') }}</span>
+                                </button>
+                            </form>
                         </div>
                     </div>
                     {% else %}

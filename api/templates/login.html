@@ -56,6 +56,7 @@
                avoid rendering inline auth error/success blocks which duplicate messages #}
             
             <form method="post" class="auth-form">
+                <input type="hidden" name="csrf_token" value="{{ request.session.get('csrf_token', '') }}">
                 <div class="form-group">
                     <label for="username" class="form-label">{{ gettext("Username") }}</label>
                     <input type="text" id="username" name="username" class="form-control" placeholder="{{ gettext("Enter your username") }}" autocomplete="username" autofocus required>

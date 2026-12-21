@@ -407,12 +407,14 @@ def update_user(
             if password:
                 hash_pw = bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
-                conn.execute(text("""
+                result = conn.execute(text("""
                     UPDATE users
                     SET username = :u, first_name = :fn, last_name = :ln,
                         email = :e, email_notifications = :enf,
-                        enabled = :en, password_hash = :h
+                        enabled = :en, password_hash = :h,
+                        session_version = session_version + 1
                     WHERE id = :id
+                    RETURNING session_version
                 """), {
                     "u": username,
                     "fn": first_name,
@@ -423,6 +425,11 @@ def update_user(
                     "h": hash_pw,
                     "id": user_id
                 })
+                row = result.fetchone()
+                if row is not None and user_id == current_user_id:
+                    # Keep the admin's current session valid; all other sessions
+                    # for this user now carry the old version and are revoked.
+                    request.session["session_version"] = int(row[0])
 
                 log("warning", "Users",
                     f"Admin '{admin_username}' updated user '{username}' (ID: {user_id}) including password reset")
