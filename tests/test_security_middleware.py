@@ -12,7 +12,7 @@ from cryptography.fernet import Fernet
 from fastapi import FastAPI, Request
 from starlette.applications import Starlette
 from starlette.middleware.sessions import SessionMiddleware
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
 API_DIR = Path(__file__).resolve().parent.parent / "api"
@@ -37,7 +37,7 @@ class FakeResult:
         return self._rows[0] if self._rows else None
 
 
-async def _asgi_request(app, method, path, headers=None, body=b"", cookie=""):
+async def _asgi_request(app, method, path, headers=None, body=b"", cookie="", hold_receive_open=False):
     out_headers = [(k.lower().encode(), v.encode()) for k, v in (headers or {}).items()]
     if cookie:
         out_headers.append((b"cookie", cookie.encode()))
@@ -61,6 +61,8 @@ async def _asgi_request(app, method, path, headers=None, body=b"", cookie=""):
         if not body_sent:
             body_sent = True
             return {"type": "http.request", "body": body, "more_body": False}
+        if hold_receive_open:
+            await asyncio.Event().wait()
         return {"type": "http.request", "body": b"", "more_body": False}
 
     async def send(message):
@@ -102,11 +104,21 @@ def _build_csrf_app():
     async def api_submit(request):
         return JSONResponse({"ok": True})
 
+    async def stream(request):
+        await request.form()
+
+        async def chunks():
+            yield b"chunk-one"
+            yield b"chunk-two"
+
+        return StreamingResponse(chunks(), media_type="application/octet-stream")
+
     inner = Starlette(
         routes=[
             Route("/token", token_page),
             Route("/submit", submit, methods=["POST"]),
             Route("/api/submit", api_submit, methods=["POST"]),
+            Route("/stream", stream, methods=["POST"]),
         ]
     )
     return SessionMiddleware(SecurityMiddleware(inner), secret_key="test", same_site="lax")
@@ -175,6 +187,95 @@ def test_csrf_requires_matching_header_or_form_token_and_preserves_body():
     )
     assert status == 403
     assert "CSRF" in json.loads(body)["error"]
+
+
+def test_csrf_form_post_streaming_response_survives_replay():
+    app = _build_csrf_app()
+    _, headers, body = _call(app, "GET", "/token")
+    token = json.loads(body)["token"]
+    cookie = _cookie_header(headers)
+    form_body = urllib.parse.urlencode({"csrf_token": token}).encode()
+
+    status, _, body = _call(
+        app,
+        "POST",
+        "/stream",
+        headers={"content-type": "application/x-www-form-urlencoded"},
+        body=form_body,
+        cookie=cookie,
+        hold_receive_open=True,
+    )
+
+    assert status == 200
+    assert body == b"chunk-onechunk-two"
+
+
+def test_large_multipart_form_body_spools_to_disk(monkeypatch):
+    rolled_states = []
+    real_spool = mw._SpooledTemporaryFile
+
+    class RecordingSpool(real_spool):
+        def close(self):
+            rolled_states.append(bool(getattr(self, "_rolled", False)))
+            super().close()
+
+    monkeypatch.setattr(mw, "_CSRF_SPOOL_MAX_MEMORY", 64)
+    monkeypatch.setattr(mw, "_CSRF_REPLAY_CHUNK_SIZE", 512)
+    monkeypatch.setattr(mw, "_SpooledTemporaryFile", RecordingSpool)
+
+    app = _build_csrf_app()
+    _, headers, body = _call(app, "GET", "/token")
+    token = json.loads(body)["token"]
+    cookie = _cookie_header(headers)
+
+    boundary = "----dayglecsrfboundary"
+    payload = "x" * 4096
+    form_body = (
+        f"--{boundary}\r\n"
+        "Content-Disposition: form-data; name=\"file\"; filename=\"big.bin\"\r\n"
+        "Content-Type: application/octet-stream\r\n\r\n"
+        f"{payload}\r\n"
+        f"--{boundary}\r\n"
+        "Content-Disposition: form-data; name=\"csrf_token\"\r\n\r\n"
+        f"{token}\r\n"
+        f"--{boundary}--\r\n"
+    ).encode()
+
+    status, _, body = _call(
+        app,
+        "POST",
+        "/submit",
+        headers={"content-type": f"multipart/form-data; boundary={boundary}"},
+        body=form_body,
+        cookie=cookie,
+    )
+
+    assert status == 200
+    assert json.loads(body)["body"] == form_body.decode("utf-8")
+    assert rolled_states and all(rolled_states)
+
+
+def test_oversized_form_body_is_rejected(monkeypatch):
+    monkeypatch.setattr(mw, "_CSRF_MAX_FORM_BODY_SIZE", 128)
+    app = _build_csrf_app()
+    _, headers, body = _call(app, "GET", "/token")
+    token = json.loads(body)["token"]
+    cookie = _cookie_header(headers)
+    form_body = urllib.parse.urlencode(
+        {"csrf_token": token, "blob": "x" * 512}
+    ).encode()
+
+    status, _, _ = _call(
+        app,
+        "POST",
+        "/submit",
+        headers={"content-type": "application/x-www-form-urlencoded"},
+        body=form_body,
+        cookie=cookie,
+    )
+
+    assert status == 413
+
 
 
 def test_session_version_mismatch_redirects_to_login(monkeypatch):
