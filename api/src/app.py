@@ -17,6 +17,7 @@ from .utils.logger import log
 from .utils.config import get_config
 from .utils.db import query, execute
 from .utils.security_middleware import SecurityMiddleware
+from .utils.timezone import parse_email_date
 
 # ---------------------------------------------------------
 # Helper: Extract client IP safely (proxy-aware)
@@ -302,8 +303,6 @@ def health_check():
 # ---------------------------------------------------------
 def _backfill_date_parsed():
     """Populate date_parsed for emails/quarantined_emails where it is still NULL."""
-    from email.utils import parsedate_to_datetime as _parsedate
-
     _BATCH = 500  # rows per query to keep memory usage bounded
 
     for table in ("emails", "quarantined_emails"):
@@ -326,11 +325,9 @@ def _backfill_date_parsed():
 
                 updates = []
                 for row in rows:
-                    try:
-                        parsed = _parsedate(row["date"])
+                    parsed = parse_email_date(row["date"])
+                    if parsed is not None:
                         updates.append({"dp": parsed, "id": row["id"]})
-                    except Exception:
-                        pass  # unparseable date - leave date_parsed as NULL
 
                 if updates:
                     for upd in updates:

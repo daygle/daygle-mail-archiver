@@ -32,6 +32,7 @@ os.environ.setdefault("SESSION_SECRET", "test-secret")
 from src.routes import emails as emails_mod  # noqa: E402
 from src.utils import clamav_scanner as api_scanner_mod  # noqa: E402
 from src.utils import table_prefs as table_prefs_mod  # noqa: E402
+from shared.clamav import CLAMAV_SOCKET_TIMEOUT  # noqa: E402
 from src.utils.clamav_scanner import ClamAVScanner as ApiScanner  # noqa: E402
 from src.utils.email_parser import compute_signature  # noqa: E402
 from src.utils.permissions import PermissionChecker  # noqa: E402
@@ -113,6 +114,23 @@ def test_api_scanner_scanned_false_when_unavailable(monkeypatch):
     assert name is None
     assert ts is None
     assert scanned is False  # must NOT be marked as virus_scanned
+
+
+def test_api_scanner_sets_socket_timeout(monkeypatch):
+    scanner = _api_scanner(monkeypatch, [])
+    captured = {}
+
+    class ReadyClamd:
+        def ping(self):
+            return True
+
+    def fake_socket(**kwargs):
+        captured.update(kwargs)
+        return ReadyClamd()
+
+    monkeypatch.setattr(api_scanner_mod.pyclamd, "ClamdNetworkSocket", fake_socket)
+    assert scanner._connect() is not None
+    assert captured["timeout"] == CLAMAV_SOCKET_TIMEOUT
 
 
 def test_api_scanner_rejects_false_clamav_ping(monkeypatch):
@@ -211,6 +229,26 @@ def test_worker_scanner_scanned_true_on_real_scan(monkeypatch):
     monkeypatch.setattr(WorkerScanner, "_connect", lambda self: _FakeClamd(None))
     detected, _name, ts, scanned = scanner.scan(b"hello")
     assert detected is False and ts is not None and scanned is True
+
+
+def test_worker_scanner_sets_socket_timeout(monkeypatch):
+    monkeypatch.setattr("clamav_scanner.query", lambda sql, params=None: FakeResult([]))
+    scanner = WorkerScanner()
+    scanner._get_clamav_status = lambda: "unknown"
+    scanner._set_clamav_status = lambda status: None
+    captured = {}
+
+    class ReadyClamd:
+        def ping(self):
+            return True
+
+    def fake_socket(**kwargs):
+        captured.update(kwargs)
+        return ReadyClamd()
+
+    monkeypatch.setattr("clamav_scanner.pyclamd.ClamdNetworkSocket", fake_socket)
+    assert scanner._connect() is not None
+    assert captured["timeout"] == CLAMAV_SOCKET_TIMEOUT
 
 
 def test_worker_scanner_reloads_settings_after_startup(monkeypatch):

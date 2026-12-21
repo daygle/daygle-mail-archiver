@@ -15,9 +15,10 @@ precedence with ``date_format``/``time_format``.
 
 import time
 from datetime import datetime, timedelta
-from email.utils import parsedate_to_datetime
 
 import pytz
+
+from .email_dates import parse_email_date
 
 _DEFAULT_DATE_FORMAT = "%d %b %Y"
 _DEFAULT_TIME_FORMAT = "%H:%M"
@@ -284,13 +285,11 @@ def format_email_date(date_value, fallback_datetime, user_id, date_format: str =
             # Already a datetime object
             return format_datetime(date_value, user_id, date_format=date_format,
                                    time_format=time_format, tz=tz, query=query)
-        try:
-            return format_datetime(parsedate_to_datetime(date_value), user_id,
+        parsed_date = parse_email_date(date_value)
+        if parsed_date is not None:
+            return format_datetime(parsed_date, user_id,
                                    date_format=date_format, time_format=time_format,
                                    tz=tz, query=query)
-        except (ValueError, TypeError):
-            # Unparseable string - fall through to use the fallback timestamp
-            pass
 
     # No Date header or unparseable value: use the fallback timestamp
     if fallback_datetime:
