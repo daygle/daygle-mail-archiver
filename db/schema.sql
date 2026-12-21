@@ -154,7 +154,8 @@ CREATE TABLE IF NOT EXISTS users (
     failed_login_attempts INTEGER NOT NULL DEFAULT 0,
     locked_until TIMESTAMPTZ,
     password_reset_token TEXT,
-    password_reset_expires TIMESTAMPTZ
+    password_reset_expires TIMESTAMPTZ,
+    session_version INTEGER NOT NULL DEFAULT 0
 );
 
 -- Index on email for lookups
@@ -349,6 +350,10 @@ ALTER TABLE users
 -- Add avatar_color column to users table for user avatar customization
 ALTER TABLE users
     ADD COLUMN IF NOT EXISTS avatar_color TEXT NOT NULL DEFAULT '#007bff';
+
+-- Monotonic counter bumped on password changes/resets to revoke older sessions
+ALTER TABLE users
+    ADD COLUMN IF NOT EXISTS session_version INTEGER NOT NULL DEFAULT 0;
 
 -- ----------------------------
 -- logs

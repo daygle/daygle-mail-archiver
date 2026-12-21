@@ -79,6 +79,33 @@ def _close_smtp_connection(server) -> None:
             pass
 
 
+def _build_email_message(
+    config: dict,
+    to_email: str,
+    subject: str,
+    body: str,
+    html_body: Optional[str] = None,
+    cc: Optional[List[str]] = None,
+) -> MIMEMultipart:
+    """Build a multipart email message for one recipient."""
+    msg = MIMEMultipart('alternative')
+    msg['Subject'] = subject
+    msg['From'] = formataddr((config['from_name'], config['from_email']))
+    msg['To'] = to_email
+
+    if cc:
+        msg['Cc'] = ', '.join(cc)
+
+    # Add plain text body (UTF-8 so non-ASCII text is encoded correctly)
+    msg.attach(MIMEText(body, 'plain', 'utf-8'))
+
+    # Add HTML body if provided
+    if html_body:
+        msg.attach(MIMEText(html_body, 'html', 'utf-8'))
+
+    return msg
+
+
 def send_email(
     to_email: str,
     subject: str,
@@ -113,21 +140,7 @@ def send_email(
 
     server = None
     try:
-        # Create message
-        msg = MIMEMultipart('alternative')
-        msg['Subject'] = subject
-        msg['From'] = formataddr((config['from_name'], config['from_email']))
-        msg['To'] = to_email
-
-        if cc:
-            msg['Cc'] = ', '.join(cc)
-
-        # Add plain text body (UTF-8 so non-ASCII text is encoded correctly)
-        msg.attach(MIMEText(body, 'plain', 'utf-8'))
-
-        # Add HTML body if provided
-        if html_body:
-            msg.attach(MIMEText(html_body, 'html', 'utf-8'))
+        msg = _build_email_message(config, to_email, subject, body, html_body, cc)
 
         server = _open_smtp_connection(config)
 
@@ -178,7 +191,14 @@ def send_alert_email(
         log("warning", "Email", f"No recipients specified for {alert_type} alert", "")
         return False
 
-    success_count = 0
+    config = get_smtp_config()
+    if not config['enabled']:
+        log("warning", "Email", "SMTP is not enabled, skipping email send", "")
+        return False
+
+    if not config['host'] or not config['from_email']:
+        log("error", "Email", "SMTP configuration incomplete - missing host or from_email", "")
+        return False
 
     # Pre-compute values that need escaping/transformation outside the f-string
     # expression parts (backslashes in f-string expressions require Python 3.12+).
@@ -189,31 +209,46 @@ def send_alert_email(
     )
     escaped_type = html.escape(alert_type.upper())
     escaped_message = html.escape(message).replace('\n', '<br>')
-
-    for email in recipients:
-        # Create HTML body for alerts
-        html_body = f"""
-        <html>
-        <body>
-            <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
-                <h2 style="color: {heading_color}">
-                    {escaped_type} Alert
-                </h2>
-                <div style="background-color: #f8f9fa; padding: 20px; border-radius: 5px; margin: 20px 0;">
-                    {escaped_message}
-                </div>
-                <hr>
-                <p style="color: #6c757d; font-size: 12px;">
-                    This is an automated alert from Daygle Mail Archiver.<br>
-                    Please do not reply to this email.
-                </p>
+    html_body = f"""
+    <html>
+    <body>
+        <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+            <h2 style="color: {heading_color}">
+                {escaped_type} Alert
+            </h2>
+            <div style="background-color: #f8f9fa; padding: 20px; border-radius: 5px; margin: 20px 0;">
+                {escaped_message}
             </div>
-        </body>
-        </html>
-        """
+            <hr>
+            <p style="color: #6c757d; font-size: 12px;">
+                This is an automated alert from Daygle Mail Archiver.<br>
+                Please do not reply to this email.
+            </p>
+        </div>
+    </body>
+    </html>
+    """
 
-        if send_email(email, subject, message, html_body):
-            success_count += 1
+    success_count = 0
+    server = None
+    try:
+        server = _open_smtp_connection(config)
+        if config['username'] and config['password']:
+            server.login(config['username'], config['password'])
+
+        for email in recipients:
+            try:
+                msg = _build_email_message(config, email, subject, message, html_body)
+                server.sendmail(config['from_email'], [email], msg.as_string())
+                success_count += 1
+                log("info", "Email", f"Email sent successfully to {email}", f"Subject: {subject}")
+            except Exception as e:
+                log("error", "Email", f"Failed to send email to {email}: {str(e)}", f"Subject: {subject}")
+    except Exception as e:
+        log("error", "Email", f"Failed to send alert email: {str(e)}", f"Subject: {subject}")
+        return False
+    finally:
+        _close_smtp_connection(server)
 
     return success_count == len(recipients)
 
