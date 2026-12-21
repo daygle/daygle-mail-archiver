@@ -19,7 +19,7 @@ Run with:  python -m pytest tests/test_import_export.py -v
 
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -206,6 +206,10 @@ RAW_EMAIL = (
     b"Hello world\r\n"
 )
 
+RAW_EMAIL_BAD_OFFSET = RAW_EMAIL.replace(
+    b"Tue, 02 Jan 2024 12:00:00 +0000", b"Sun, 22 Nov 2026 18:53:26 +1600"
+)
+
 
 def _fake_db(monkeypatch, execute_raises=None):
     monkeypatch.setattr(emails_mod, "log", lambda *a, **k: None)
@@ -252,6 +256,20 @@ def test_insert_raw_email_rejected_on_virus(monkeypatch):
     monkeypatch.setattr(emails_mod, "_get_import_scanner", lambda: scanner)
     assert emails_mod._insert_raw_email(RAW_EMAIL, _req()) == "rejected"
     assert len(alerts) == 1  # security alert raised for the infection
+
+
+def test_insert_raw_email_normalizes_out_of_range_date_offset(monkeypatch):
+    _fake_db(monkeypatch)
+    captured = {}
+    monkeypatch.setattr(
+        emails_mod, "execute", lambda sql, params=None: captured.update(params)
+    )
+    monkeypatch.setattr(emails_mod, "_get_import_scanner", lambda: _FakeScanner(enabled=False))
+
+    assert emails_mod._insert_raw_email(RAW_EMAIL_BAD_OFFSET, _req()) == "ok"
+    assert captured["date"] == "Sun, 22 Nov 2026 18:53:26 +1600"
+    assert captured["date_parsed"] == datetime(2026, 11, 22, 2, 53, 26, tzinfo=timezone.utc)
+    assert captured["date_parsed"].utcoffset() == timedelta(0)
 
 
 def test_insert_raw_email_error_on_insert_failure(monkeypatch):

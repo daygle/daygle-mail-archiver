@@ -46,6 +46,7 @@ convert_utc_to_timezone = _timezone.convert_utc_to_timezone
 convert_utc_to_user_timezone = _timezone.convert_utc_to_user_timezone
 format_datetime = _timezone.format_datetime
 format_email_date = _timezone.format_email_date
+parse_email_date = _timezone.parse_email_date
 user_date_to_utc_range_start = _timezone.user_date_to_utc_range_start
 user_date_to_utc_range_end = _timezone.user_date_to_utc_range_end
 
@@ -58,6 +59,7 @@ __all__ = [
     "convert_utc_to_user_timezone",
     "format_datetime",
     "format_email_date",
+    "parse_email_date",
     "user_date_to_utc_range_start",
     "user_date_to_utc_range_end",
 ]

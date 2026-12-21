@@ -7,8 +7,6 @@ import urllib.parse
 import zipfile
 import mailbox
 from email import message_from_bytes
-from email.utils import parsedate_to_datetime
-from datetime import timezone
 from fastapi import APIRouter, Request, Form, UploadFile, File
 from fastapi.responses import RedirectResponse, StreamingResponse, HTMLResponse
 from imaplib import IMAP4, IMAP4_SSL
@@ -25,6 +23,7 @@ from ..utils.timezone import (
     format_datetime,
     format_email_date,
     get_display_prefs,
+    parse_email_date,
     user_date_to_utc_range_start,
     user_date_to_utc_range_end,
 )
@@ -629,14 +628,7 @@ def _insert_raw_email(raw: bytes, request: Request, source: str = "import", fold
         # Parse the Date header once so imported emails sort/filter by date
         # immediately instead of waiting for the startup backfill.
         date_header = parsed["headers"].get("date", "") or ""
-        date_parsed = None
-        if date_header:
-            try:
-                date_parsed = parsedate_to_datetime(date_header)
-                if date_parsed is not None and date_parsed.tzinfo is None:
-                    date_parsed = date_parsed.replace(tzinfo=timezone.utc)
-            except (TypeError, ValueError, OverflowError):
-                date_parsed = None
+        date_parsed = parse_email_date(date_header)
 
         compressed_raw = gzip.compress(raw)
         try:

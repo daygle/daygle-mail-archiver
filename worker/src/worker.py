@@ -4,7 +4,6 @@ import gzip
 import email
 import hashlib
 from datetime import datetime, timezone, timedelta
-from email.utils import parsedate_to_datetime
 from collections import defaultdict
 
 from sqlalchemy.exc import IntegrityError
@@ -36,6 +35,7 @@ if str(_shared_root) not in sys.path:
     sys.path.insert(0, str(_shared_root))
 
 from shared.alert_triggers import get_alert_trigger  # noqa: E402
+from shared.email_dates import parse_email_date  # noqa: E402
 
 POLL_INTERVAL_FALLBACK = 300  # seconds
 
@@ -397,17 +397,9 @@ def store_email(
             recipients_list.extend(decode_header(v) for v in vals)
     recipients = ", ".join(recipients_list) if recipients_list else None
     date_header = msg.get("Date")
-    # Parse the RFC822 date string into a timezone-aware datetime for reliable sorting
-    date_parsed = None
-    if date_header:
-        try:
-            date_parsed = parsedate_to_datetime(date_header)
-            # Dates without a timezone offset parse as naive; store them as UTC
-            # instead of handing a naive datetime to a timestamptz column.
-            if date_parsed is not None and date_parsed.tzinfo is None:
-                date_parsed = date_parsed.replace(tzinfo=timezone.utc)
-        except (ValueError, TypeError, OverflowError):
-            date_parsed = None
+    # Parse the RFC822 date string into a UTC datetime. Normalization keeps
+    # malformed offsets PostgreSQL rejects (e.g. +1600) out of INSERT params.
+    date_parsed = parse_email_date(date_header)
     message_id_raw = msg.get("Message-ID")
     message_id = decode_header(message_id_raw) if message_id_raw is not None else None
 

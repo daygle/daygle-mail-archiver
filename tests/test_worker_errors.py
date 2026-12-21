@@ -141,6 +141,35 @@ def test_store_email_raises_when_clamav_scan_does_not_complete(monkeypatch):
         worker.store_email("acct", "INBOX", 1, b"Subject: test\r\n\r\nbody")
 
 
+class _NoScanScanner:
+    def requires_scan(self):
+        return False
+
+
+def test_store_email_normalizes_out_of_range_date_offset(monkeypatch):
+    captured = {}
+
+    def fake_execute(sql, params=None):
+        captured["sql"] = sql
+        captured["params"] = params
+
+    monkeypatch.setattr(worker, "get_clamav_scanner", lambda: _NoScanScanner())
+    monkeypatch.setattr(worker, "execute", fake_execute)
+
+    raw = (
+        b"From: sender@example.com\r\n"
+        b"To: recv@example.com\r\n"
+        b"Subject: bad offset\r\n"
+        b"Date: Sun, 22 Nov 2026 18:53:26 +1600\r\n"
+        b"\r\n"
+        b"body\r\n"
+    )
+    assert worker.store_email("acct", "INBOX", 1, raw) is True
+    assert captured["params"]["date"] == "Sun, 22 Nov 2026 18:53:26 +1600"
+    assert captured["params"]["date_parsed"] == datetime(2026, 11, 22, 2, 53, 26, tzinfo=timezone.utc)
+    assert captured["params"]["date_parsed"].utcoffset() == timedelta(0)
+
+
 class _QuarantineScanner:
     _quarantine_in_db = True
     _quarantine_encrypt = False

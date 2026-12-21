@@ -11,6 +11,7 @@ from ..utils.logger import log
 from ..utils.templates import templates
 from ..utils.timezone import format_datetime, get_display_prefs
 from ..utils.permissions import require_permission, PERMISSIONS
+from ..utils.clamav_scanner import CLAMAV_SOCKET_TIMEOUT
 
 router = APIRouter()
 
@@ -89,7 +90,9 @@ def get_clamav_status() -> dict:
         return {"enabled": False, "connected": False, "version": None, "host": host, "port": port}
 
     try:
-        scanner = pyclamd.ClamdNetworkSocket(host=host, port=port)
+        scanner = pyclamd.ClamdNetworkSocket(
+            host=host, port=port, timeout=CLAMAV_SOCKET_TIMEOUT
+        )
         if scanner.ping():
             try:
                 version = scanner.version()

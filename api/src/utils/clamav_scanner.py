@@ -30,7 +30,11 @@ _shared_root = _find_shared_root()
 if str(_shared_root) not in sys.path:
     sys.path.insert(0, str(_shared_root))
 
-from shared.clamav import scan_result_details, MAX_SCAN_SIZE_DEFAULT  # noqa: E402
+from shared.clamav import (  # noqa: E402
+    scan_result_details,
+    MAX_SCAN_SIZE_DEFAULT,
+    CLAMAV_SOCKET_TIMEOUT,
+)
 
 # Back-compat alias: some tests import the private name from this module.
 _scan_result_details = scan_result_details
@@ -134,7 +138,9 @@ class ClamAVScanner:
             return self._scanner
 
         try:
-            scanner = pyclamd.ClamdNetworkSocket(host=self.host, port=self.port)
+            scanner = pyclamd.ClamdNetworkSocket(
+                host=self.host, port=self.port, timeout=CLAMAV_SOCKET_TIMEOUT
+            )
             # Test connection. pyclamd may return False instead of raising when
             # clamd is reachable at the socket level but not ready to scan.
             if not scanner.ping():
