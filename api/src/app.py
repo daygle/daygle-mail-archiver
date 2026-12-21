@@ -117,6 +117,7 @@ async def check_setup_completion(request: Request, call_next):
 _auto_logout_cache = {"minutes": None, "expires_at": 0.0}
 _AUTO_LOGOUT_CACHE_TTL = 30.0
 _PERMISSIONS_REFRESH_INTERVAL = 60.0
+_OAUTH_SECRET_MIGRATION_BATCH = 500
 
 
 def _get_auto_logout_minutes():
@@ -348,16 +349,80 @@ def _backfill_date_parsed():
             logging.warning(f"date_parsed backfill: unexpected error for {table}: {exc}")
 
 
+def _migrate_oauth_client_secrets():
+    """Encrypt legacy plaintext fetch_accounts.oauth_client_secret values.
+
+    Rows that already decrypt with IMAP_PASSWORD_KEY are skipped, so this is
+    safe to run on every startup. Values that look like Fernet tokens but do
+    not decrypt (for example after a key change) are left untouched so they
+    are not encrypted a second time.
+    """
+    from .utils.crypto import decrypt_password, encrypt_password
+
+    migrated = 0
+    offset = 0
+    while True:
+        try:
+            rows = query(
+                "SELECT id, oauth_client_secret FROM fetch_accounts"
+                " WHERE oauth_client_secret IS NOT NULL AND oauth_client_secret <> ''"
+                f" ORDER BY id LIMIT {_OAUTH_SECRET_MIGRATION_BATCH} OFFSET {offset}",
+                {},
+            ).mappings().all()
+        except Exception as exc:
+            logging.warning(f"oauth_client_secret migration: could not query fetch_accounts: {exc}")
+            return
+
+        if not rows:
+            break
+
+        for row in rows:
+            value = row["oauth_client_secret"]
+            try:
+                decrypt_password(value)
+                continue  # already encrypted with the current key
+            except Exception:
+                pass
+
+            if value.startswith("gAAAAA"):
+                logging.warning(
+                    f"oauth_client_secret migration: skipping row id={row['id']} "
+                    "because it looks encrypted but cannot be decrypted with IMAP_PASSWORD_KEY"
+                )
+                continue
+
+            try:
+                encrypted = encrypt_password(value)
+                execute(
+                    "UPDATE fetch_accounts SET oauth_client_secret = :encrypted"
+                    " WHERE id = :id AND oauth_client_secret = :old",
+                    {"encrypted": encrypted, "id": row["id"], "old": value},
+                )
+                migrated += 1
+            except Exception as exc:
+                logging.warning(
+                    f"oauth_client_secret migration: could not encrypt row id={row['id']}: {exc}"
+                )
+
+        offset += _OAUTH_SECRET_MIGRATION_BATCH
+        if len(rows) < _OAUTH_SECRET_MIGRATION_BATCH:
+            break
+
+    if migrated:
+        log("info", "System", f"Encrypted {migrated} legacy OAuth client secret row(s)", "")
+
+
 # ---------------------------------------------------------
 # Startup / Shutdown Logging
 # ---------------------------------------------------------
 @app.on_event("startup")
 async def startup_event():
     log("info", "System", "Daygle Mail Archiver API started", "")
-    # Run the date_parsed backfill in a thread so it does not block request handling.
-    # Errors are logged inside _backfill_date_parsed; we intentionally don't await the
-    # task so startup completes immediately.
+    # Run the date_parsed backfill and OAuth secret migration in threads so they do
+    # not block request handling. Errors are logged inside each function; we
+    # intentionally don't await the tasks so startup completes immediately.
     asyncio.create_task(asyncio.to_thread(_backfill_date_parsed))
+    asyncio.create_task(asyncio.to_thread(_migrate_oauth_client_secrets))
 
 @app.on_event("shutdown")
 async def shutdown_event():
