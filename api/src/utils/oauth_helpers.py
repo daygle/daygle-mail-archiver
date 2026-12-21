@@ -4,7 +4,7 @@ import requests
 from datetime import datetime, timezone, timedelta
 from typing import Optional, Dict, Any
 from .db import query, execute
-from .crypto import encrypt_password, decrypt_password
+from .crypto import encrypt_password, decrypt_password, decrypt_oauth_secret
 
 logger = logging.getLogger(__name__)
 
@@ -100,7 +100,7 @@ def refresh_gmail_token(account_id: int) -> Optional[str]:
     token_url = "https://oauth2.googleapis.com/token"
     data = {
         "client_id": account["oauth_client_id"],
-        "client_secret": account["oauth_client_secret"],
+        "client_secret": decrypt_oauth_secret(account["oauth_client_secret"]),
         "refresh_token": refresh_token,
         "grant_type": "refresh_token"
     }
@@ -131,7 +131,7 @@ def refresh_o365_token(account_id: int) -> Optional[str]:
     token_url = "https://login.microsoftonline.com/common/oauth2/v2.0/token"
     data = {
         "client_id": account["oauth_client_id"],
-        "client_secret": account["oauth_client_secret"],
+        "client_secret": decrypt_oauth_secret(account["oauth_client_secret"]),
         "refresh_token": refresh_token,
         "grant_type": "refresh_token",
         "scope": O365_REFRESH_SCOPE

@@ -1,8 +1,17 @@
 import gzip
 from email import message_from_bytes
-from email.message import EmailMessage
+from email.message import Message
 import hashlib
 import base64
+
+def _decode_payload(part) -> str:
+    """Decode a MIME text part, falling back to UTF-8 for unknown charsets."""
+    payload = part.get_payload(decode=True) or b""
+    charset = part.get_content_charset() or "utf-8"
+    try:
+        return payload.decode(charset, errors="replace")
+    except (LookupError, UnicodeError):
+        return payload.decode("utf-8", errors="replace")
 
 def decompress(raw: bytes, compressed: bool) -> bytes:
     # Handle memoryview objects from database
@@ -11,9 +20,9 @@ def decompress(raw: bytes, compressed: bool) -> bytes:
     return gzip.decompress(raw) if compressed else raw
 
 def parse_email(raw: bytes):
-    msg: EmailMessage = message_from_bytes(raw)
+    msg: Message = message_from_bytes(raw)
 
-    def extract_body(m: EmailMessage):
+    def extract_body(m: Message):
         text = ""
         html = ""
         embedded_images = {}
@@ -92,28 +101,15 @@ def parse_email(raw: bytes):
                     continue
 
                 if ctype == "text/plain":
-                    text += (part.get_payload(decode=True) or b"").decode(
-                        part.get_content_charset() or "utf-8",
-                        errors="replace",
-                    )
+                    text += _decode_payload(part)
                 elif ctype == "text/html":
-                    html_part = (part.get_payload(decode=True) or b"").decode(
-                        part.get_content_charset() or "utf-8",
-                        errors="replace",
-                    )
-                    html += html_part
+                    html += _decode_payload(part)
         else:
             ctype = m.get_content_type()
             if ctype == "text/plain":
-                text = (m.get_payload(decode=True) or b"").decode(
-                    m.get_content_charset() or "utf-8",
-                    errors="replace",
-                )
+                text = _decode_payload(m)
             elif ctype == "text/html":
-                html = (m.get_payload(decode=True) or b"").decode(
-                    m.get_content_charset() or "utf-8",
-                    errors="replace",
-                )
+                html = _decode_payload(m)
 
         # Replace cid: references with data URLs
         if html and embedded_images:

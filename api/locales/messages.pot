@@ -8,14 +8,14 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-09-04 10:31+1000\n"
+"POT-Creation-Date: 2026-12-21 06:27+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
-"Generated-By: Babel 2.18.0\n"
+"Generated-By: Babel 2.19.0\n"
 
 #: src/routes/alert_management.py:50
 msgid "Unable to load alert triggers. Please try again."
@@ -102,347 +102,347 @@ msgstr ""
 msgid "Failed to create test alert"
 msgstr ""
 
-#: src/routes/dashboard.py:215
+#: src/routes/dashboard.py:233
 msgid "Dashboard layout saved successfully!"
 msgstr ""
 
-#: src/routes/dashboard.py:220
+#: src/routes/dashboard.py:238
 msgid "Failed to save dashboard layout"
-msgstr ""
-
-#: src/routes/emails.py:276
-#, python-brace-format
-msgid "Imported {0} message(s)."
 msgstr ""
 
 #: src/routes/emails.py:278
 #, python-brace-format
+msgid "Imported {0} message(s)."
+msgstr ""
+
+#: src/routes/emails.py:280
+#, python-brace-format
 msgid "{0} message(s) blocked (virus detected)."
 msgstr ""
 
-#: src/routes/emails.py:282
+#: src/routes/emails.py:284
 #, python-brace-format
 msgid "... and {0} more issue(s)"
 msgstr ""
 
-#: src/routes/emails.py:283 src/routes/emails.py:1113
+#: src/routes/emails.py:285 src/routes/emails.py:1146
 #, python-brace-format
 msgid "Issues: {0}"
 msgstr ""
 
-#: src/routes/emails.py:285
+#: src/routes/emails.py:287
 #, python-brace-format
 msgid "No messages were imported. {0}"
 msgstr ""
 
-#: src/routes/emails.py:291
+#: src/routes/emails.py:293
 msgid "No messages were imported."
 msgstr ""
 
-#: src/routes/emails.py:1105
+#: src/routes/emails.py:1138
 #, python-brace-format
 msgid "Scanned {0} email(s)."
 msgstr ""
 
-#: src/routes/emails.py:1107
+#: src/routes/emails.py:1140
 #, python-brace-format
 msgid "{0} clean."
 msgstr ""
 
-#: src/routes/emails.py:1109
+#: src/routes/emails.py:1142
 #, python-brace-format
 msgid "{0} infected - review and quarantine as needed."
 msgstr ""
 
-#: src/routes/emails.py:1111
+#: src/routes/emails.py:1144
 #, python-brace-format
 msgid "{0} skipped."
 msgstr ""
 
-#: src/routes/emails.py:1152
+#: src/routes/emails.py:1186
 msgid "Email quarantined successfully."
 msgstr ""
 
-#: src/routes/emails.py:1154
+#: src/routes/emails.py:1188
 msgid "Email could not be quarantined (may already be quarantined)."
 msgstr ""
 
-#: src/routes/emails.py:1185
+#: src/routes/emails.py:1219
 #, python-brace-format
 msgid "Deleted {0} email(s) from the database."
 msgstr ""
 
-#: src/routes/emails.py:1197
+#: src/routes/emails.py:1231
 #, python-brace-format
 msgid ""
 "Deleted {0} email(s) from the database. Mail server deletion had issues: "
 "{1}"
 msgstr ""
 
-#: src/routes/emails.py:1205
+#: src/routes/emails.py:1239
 #, python-brace-format
 msgid "Deleted {0} email(s) from database and mail server."
 msgstr ""
 
-#: src/routes/emails.py:1212
+#: src/routes/emails.py:1246
 msgid "Invalid delete mode selected."
 msgstr ""
 
-#: src/routes/emails.py:1253
+#: src/routes/emails.py:1288
 #, python-brace-format
 msgid "Quarantined {0} email(s)."
 msgstr ""
 
-#: src/routes/emails.py:1255
+#: src/routes/emails.py:1290
 msgid "No emails were quarantined."
 msgstr ""
 
-#: src/routes/emails.py:1544
+#: src/routes/emails.py:1579
 msgid "No emails found to export."
 msgstr ""
 
-#: src/routes/fetch_accounts.py:83
+#: src/routes/fetch_accounts.py:84
 #, python-brace-format
 msgid ""
 "Save the {0} account first, then use the OAuth Authorise button and test "
 "again."
 msgstr ""
 
-#: src/routes/fetch_accounts.py:99 src/routes/fetch_accounts.py:446
-#: src/routes/fetch_accounts.py:501
+#: src/routes/fetch_accounts.py:100 src/routes/fetch_accounts.py:469
+#: src/routes/fetch_accounts.py:524
 msgid "Account not found"
 msgstr ""
 
-#: src/routes/fetch_accounts.py:105
+#: src/routes/fetch_accounts.py:106
 #, python-brace-format
 msgid "{0} OAuth Client ID and Secret must be configured for this account."
 msgstr ""
 
-#: src/routes/fetch_accounts.py:115 src/routes/fetch_accounts.py:547
+#: src/routes/fetch_accounts.py:116 src/routes/fetch_accounts.py:570
 #, python-brace-format
 msgid "✗ Connection failed: {0}"
 msgstr ""
 
-#: src/routes/fetch_accounts.py:231 src/routes/fetch_accounts.py:320
-#: src/routes/fetch_accounts.py:575
+#: src/routes/fetch_accounts.py:254 src/routes/fetch_accounts.py:343
+#: src/routes/fetch_accounts.py:598
 #, python-brace-format
 msgid "Invalid account type: {0}"
 msgstr ""
 
-#: src/routes/fetch_accounts.py:271
+#: src/routes/fetch_accounts.py:294
 #, python-brace-format
 msgid "{0} account created successfully"
 msgstr ""
 
-#: src/routes/fetch_accounts.py:277 src/routes/fetch_accounts.py:426
+#: src/routes/fetch_accounts.py:300 src/routes/fetch_accounts.py:449
 #, python-brace-format
 msgid "Account name '{0}' already exists. Please choose a different name."
 msgstr ""
 
-#: src/routes/fetch_accounts.py:279
+#: src/routes/fetch_accounts.py:302
 #, python-brace-format
 msgid "Failed to create account: {0}"
 msgstr ""
 
-#: src/routes/fetch_accounts.py:355 src/routes/global_settings.py:254
-#: src/routes/profile.py:235 src/routes/profile.py:363 src/routes/roles.py:288
-#: src/routes/users.py:372
+#: src/routes/fetch_accounts.py:378 src/routes/global_settings.py:266
+#: src/routes/profile.py:259 src/routes/profile.py:405 src/routes/roles.py:288
+#: src/routes/users.py:378
 msgid "No changes detected."
 msgstr ""
 
-#: src/routes/fetch_accounts.py:420
+#: src/routes/fetch_accounts.py:443
 #, python-brace-format
 msgid "{0} account updated successfully"
 msgstr ""
 
-#: src/routes/fetch_accounts.py:428
+#: src/routes/fetch_accounts.py:451
 #, python-brace-format
 msgid "Failed to update account: {0}"
 msgstr ""
 
-#: src/routes/fetch_accounts.py:454
+#: src/routes/fetch_accounts.py:477
 #, python-brace-format
 msgid "Fetch account '{0}' deleted. Emails retained."
 msgstr ""
 
-#: src/routes/fetch_accounts.py:470
+#: src/routes/fetch_accounts.py:493
 #, python-brace-format
 msgid "Fetch account '{0}' and all related emails deleted."
 msgstr ""
 
-#: src/routes/fetch_accounts.py:473
+#: src/routes/fetch_accounts.py:496
 msgid "Invalid delete mode."
 msgstr ""
 
-#: src/routes/fetch_accounts.py:522
+#: src/routes/fetch_accounts.py:545
 #, python-brace-format
 msgid "IMAP connection successful to {0}"
 msgstr ""
 
-#: src/routes/fetch_accounts.py:535
+#: src/routes/fetch_accounts.py:558
 #, python-brace-format
 msgid "{0} OAuth Client ID and Secret must be configured for this account"
 msgstr ""
 
-#: src/routes/fetch_accounts.py:544
+#: src/routes/fetch_accounts.py:567
 #, python-brace-format
 msgid "✗ Unknown account type: {0}"
 msgstr ""
 
-#: src/routes/fetch_accounts.py:645
+#: src/routes/fetch_accounts.py:668
 msgid "Connection successful"
 msgstr ""
 
-#: src/routes/fetch_accounts.py:649
+#: src/routes/fetch_accounts.py:672
 #, python-brace-format
 msgid "Connection failed: {0}"
 msgstr ""
 
-#: src/routes/global_settings.py:37 src/routes/profile.py:332
+#: src/routes/global_settings.py:40 src/routes/profile.py:356
 msgid "Items per page must be between 10 and 500."
 msgstr ""
 
-#: src/routes/global_settings.py:39
+#: src/routes/global_settings.py:42
 msgid "Items per page must be a number between 10 and 500."
 msgstr ""
 
-#: src/routes/global_settings.py:44
+#: src/routes/global_settings.py:47
 msgid "Retention period must be at least 1."
 msgstr ""
 
-#: src/routes/global_settings.py:46
+#: src/routes/global_settings.py:49
 msgid "Retention period must be a number of at least 1."
 msgstr ""
 
-#: src/routes/global_settings.py:49
+#: src/routes/global_settings.py:52
 msgid "Invalid retention unit selected."
 msgstr ""
 
-#: src/routes/global_settings.py:54
+#: src/routes/global_settings.py:57
 msgid "Auto logout must be between 0 and 1440 minutes (0 disables it)."
 msgstr ""
 
-#: src/routes/global_settings.py:56
+#: src/routes/global_settings.py:59
 msgid "Auto logout must be a number of minutes."
 msgstr ""
 
-#: src/routes/global_settings.py:61
+#: src/routes/global_settings.py:64
 msgid "ClamAV port must be between 1 and 65535."
 msgstr ""
 
-#: src/routes/global_settings.py:63
+#: src/routes/global_settings.py:66
 msgid "ClamAV port must be a number."
 msgstr ""
 
-#: src/routes/global_settings.py:68
+#: src/routes/global_settings.py:71
 msgid "Max file size to scan must be at least 1024 bytes."
 msgstr ""
 
-#: src/routes/global_settings.py:70
+#: src/routes/global_settings.py:73
 msgid "Max file size to scan must be a number of bytes."
 msgstr ""
 
-#: src/routes/global_settings.py:75
+#: src/routes/global_settings.py:78
 msgid "Quarantine retention must be at least 1 day."
 msgstr ""
 
-#: src/routes/global_settings.py:77
+#: src/routes/global_settings.py:80
 msgid "Quarantine retention must be a number of days."
 msgstr ""
 
-#: src/routes/global_settings.py:80
+#: src/routes/global_settings.py:83
 msgid "Invalid virus action selected."
 msgstr ""
 
-#: src/routes/global_settings.py:85
+#: src/routes/global_settings.py:88
 msgid "SMTP port must be between 1 and 65535."
 msgstr ""
 
-#: src/routes/global_settings.py:87
+#: src/routes/global_settings.py:90
 msgid "SMTP port must be a number."
 msgstr ""
 
-#: src/routes/global_settings.py:92
+#: src/routes/global_settings.py:95
 msgid "ClamAV alert grace period must be between 0 and 86400 seconds."
 msgstr ""
 
-#: src/routes/global_settings.py:94
+#: src/routes/global_settings.py:97
 msgid "ClamAV alert grace period must be a number of seconds."
 msgstr ""
 
-#: src/routes/global_settings.py:98
+#: src/routes/global_settings.py:101
 #, python-brace-format
 msgid "Unknown timezone: {0}"
 msgstr ""
 
-#: src/routes/global_settings.py:273
+#: src/routes/global_settings.py:289
 msgid "Settings updated successfully."
 msgstr ""
 
-#: src/routes/global_settings.py:278
+#: src/routes/global_settings.py:294
 #, python-brace-format
 msgid "Failed to save settings: {0}"
 msgstr ""
 
-#: src/routes/global_settings.py:300
+#: src/routes/global_settings.py:316
 msgid "Your account does not have an email address configured."
 msgstr ""
 
-#: src/routes/global_settings.py:306
+#: src/routes/global_settings.py:322
 #, python-brace-format
 msgid "SMTP test successful: {0}"
 msgstr ""
 
-#: src/routes/global_settings.py:308 src/routes/global_settings.py:312
+#: src/routes/global_settings.py:324 src/routes/global_settings.py:328
 #, python-brace-format
 msgid "SMTP test failed: {0}"
 msgstr ""
 
-#: src/routes/profile.py:127 src/routes/users.py:530
+#: src/routes/profile.py:151 src/routes/users.py:536
 msgid "User not found."
 msgstr ""
 
-#: src/routes/profile.py:134
+#: src/routes/profile.py:158
 msgid "Current password is incorrect."
 msgstr ""
 
-#: src/routes/profile.py:138
+#: src/routes/profile.py:162
 msgid "An error occurred. Please try again."
 msgstr ""
 
-#: src/routes/profile.py:143
+#: src/routes/profile.py:167
 msgid "New passwords do not match."
 msgstr ""
 
-#: src/routes/profile.py:152 src/routes/users.py:128 src/routes/users.py:391
+#: src/routes/profile.py:176 src/routes/users.py:131 src/routes/users.py:397
 msgid "Password must include upper, lower, number and be 8+ chars."
 msgstr ""
 
-#: src/routes/profile.py:164
+#: src/routes/profile.py:188
 msgid "Password changed successfully."
 msgstr ""
 
-#: src/routes/profile.py:169
+#: src/routes/profile.py:193
 msgid "Failed to update password. Please try again."
 msgstr ""
 
-#: src/routes/profile.py:215 src/routes/users.py:133 src/routes/users.py:314
+#: src/routes/profile.py:239 src/routes/users.py:136 src/routes/users.py:320
 msgid "Invalid email format."
 msgstr ""
 
-#: src/routes/profile.py:245
+#: src/routes/profile.py:269
 msgid "Profile updated successfully."
 msgstr ""
 
-#: src/routes/profile.py:250
+#: src/routes/profile.py:274
 msgid "Failed to update profile. Please try again."
 msgstr ""
 
-#: src/routes/profile.py:394
+#: src/routes/profile.py:439
 msgid "User settings updated successfully."
 msgstr ""
 
-#: src/routes/profile.py:399
+#: src/routes/profile.py:444
 msgid "Failed to update settings. Please try again."
 msgstr ""
 
@@ -506,65 +506,65 @@ msgstr ""
 msgid "Failed to delete role."
 msgstr ""
 
-#: src/routes/users.py:113 src/routes/users.py:299
+#: src/routes/users.py:116 src/routes/users.py:305
 msgid "Username must be at least 3 characters long."
 msgstr ""
 
-#: src/routes/users.py:118 src/routes/users.py:309
+#: src/routes/users.py:121 src/routes/users.py:315
 #, python-brace-format
 msgid "Username '{0}' already exists."
 msgstr ""
 
-#: src/routes/users.py:138 src/routes/users.py:319
+#: src/routes/users.py:141 src/routes/users.py:325
 msgid "At least one role must be assigned."
 msgstr ""
 
-#: src/routes/users.py:145 src/routes/users.py:326
+#: src/routes/users.py:148 src/routes/users.py:332
 msgid "Invalid role selection."
 msgstr ""
 
-#: src/routes/users.py:191
+#: src/routes/users.py:194
 #, python-brace-format
 msgid "User '{0}' created successfully"
 msgstr ""
 
-#: src/routes/users.py:195
+#: src/routes/users.py:198
 msgid "User creation failed. Please try again."
 msgstr ""
 
-#: src/routes/users.py:357
+#: src/routes/users.py:363
 msgid "You cannot remove your own administrative access."
 msgstr ""
 
-#: src/routes/users.py:456
+#: src/routes/users.py:462
 msgid "User updated successfully."
 msgstr ""
 
-#: src/routes/users.py:461
+#: src/routes/users.py:467
 msgid "User update failed. Please try again."
 msgstr ""
 
-#: src/routes/users.py:480
+#: src/routes/users.py:486
 msgid "You cannot delete your own account."
 msgstr ""
 
-#: src/routes/users.py:495
+#: src/routes/users.py:501
 msgid "User deleted successfully."
 msgstr ""
 
-#: src/routes/users.py:500
+#: src/routes/users.py:506
 msgid "User deletion failed. Please try again."
 msgstr ""
 
-#: src/routes/users.py:519
+#: src/routes/users.py:525
 msgid "You cannot disable your own account."
 msgstr ""
 
-#: src/routes/users.py:544
+#: src/routes/users.py:550
 msgid "User status updated successfully."
 msgstr ""
 
-#: src/routes/users.py:549
+#: src/routes/users.py:555
 msgid "User status update failed. Please try again."
 msgstr ""
 
@@ -639,7 +639,7 @@ msgstr ""
 msgid "Back to top"
 msgstr ""
 
-#: templates/base.html:4 templates/base.html:49 templates/base.html:170
+#: templates/base.html:4 templates/base.html:49 templates/base.html:171
 msgid "Daygle Mail Archiver"
 msgstr ""
 
@@ -675,71 +675,71 @@ msgstr ""
 msgid "Import/Export"
 msgstr ""
 
-#: templates/base.html:110
+#: templates/base.html:111
 msgid "System Management"
 msgstr ""
 
-#: templates/base.html:114
+#: templates/base.html:115
 msgid "Alert Management"
 msgstr ""
 
-#: templates/base.html:120 templates/global-settings.html:3
+#: templates/base.html:121 templates/global-settings.html:3
 #: templates/global-settings.html:10
 msgid "Global Settings"
 msgstr ""
 
-#: templates/base.html:126
+#: templates/base.html:127
 msgid "User Management"
 msgstr ""
 
-#: templates/base.html:132
+#: templates/base.html:133
 msgid "Role Management"
 msgstr ""
 
-#: templates/base.html:138
+#: templates/base.html:139
 msgid "Logs"
 msgstr ""
 
-#: templates/base.html:147
+#: templates/base.html:148
 msgid "Help"
 msgstr ""
 
-#: templates/base.html:151
+#: templates/base.html:152
 msgid "About"
 msgstr ""
 
-#: templates/base.html:155
+#: templates/base.html:156
 msgid "Donate"
 msgstr ""
 
-#: templates/base.html:176
+#: templates/base.html:177
 msgid "View Alerts"
 msgstr ""
 
-#: templates/base.html:194
+#: templates/base.html:195
 msgid "Profile"
 msgstr ""
 
-#: templates/base.html:198
+#: templates/base.html:199
 msgid "User Settings"
 msgstr ""
 
-#: templates/base.html:200 templates/base.html:203
+#: templates/base.html:201 templates/base.html:204
 #: templates/forgot-password.html:29 templates/login.html:22
 #: templates/setup.html:65
 msgid "Toggle Theme"
 msgstr ""
 
-#: templates/base.html:208 templates/change-password.html:3
+#: templates/base.html:209 templates/change-password.html:3
 #: templates/change-password.html:10 templates/change-password.html:38
 msgid "Change Password"
 msgstr ""
 
-#: templates/base.html:213
+#: templates/base.html:214
 msgid "Logout"
 msgstr ""
 
-#: templates/base.html:220
+#: templates/base.html:221
 msgid "Login"
 msgstr ""
 
@@ -755,7 +755,7 @@ msgstr ""
 msgid "Theme applied"
 msgstr ""
 
-#: templates/change-password.html:9 templates/set-password.html:9
+#: templates/change-password.html:9
 msgid "Security"
 msgstr ""
 
@@ -764,7 +764,7 @@ msgid "Update the password you use to sign in to the archive."
 msgstr ""
 
 #: templates/change-password.html:18 templates/login.html:65
-#: templates/set-password.html:19 templates/setup.html:136
+#: templates/setup.html:136
 msgid "Password"
 msgstr ""
 
@@ -781,7 +781,6 @@ msgid "New Password"
 msgstr ""
 
 #: templates/change-password.html:29 templates/reset-password.html:40
-#: templates/set-password.html:28
 msgid "Enter your new password"
 msgstr ""
 
@@ -1804,18 +1803,6 @@ msgstr ""
 
 #: templates/roles.html:43
 msgid "Find permission"
-msgstr ""
-
-#: templates/set-password.html:10
-msgid "Set Your Password"
-msgstr ""
-
-#: templates/set-password.html:11
-msgid "This is your first login - choose a password for your account."
-msgstr ""
-
-#: templates/set-password.html:34
-msgid "Re-enter your password"
 msgstr ""
 
 #: templates/setup.html:4

@@ -1,4 +1,5 @@
 import asyncio
+import time
 from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
@@ -109,10 +110,53 @@ async def check_setup_completion(request: Request, call_next):
     return await call_next(request)
 
 # ---------------------------------------------------------
-# NEW: Last Seen + IP Tracking Middleware
+# Last Seen + IP Tracking Middleware
 # ---------------------------------------------------------
+# Short-TTL cache for the auto-logout setting so the per-request middleware
+# does not issue an extra settings query on every authenticated request.
+_auto_logout_cache = {"minutes": None, "expires_at": 0.0}
+_AUTO_LOGOUT_CACHE_TTL = 30.0
+_PERMISSIONS_REFRESH_INTERVAL = 60.0
+_OAUTH_SECRET_MIGRATION_BATCH = 500
+
+
+def _get_auto_logout_minutes():
+    now = time.monotonic()
+    if now < _auto_logout_cache["expires_at"]:
+        return _auto_logout_cache["minutes"]
+    setting = query("SELECT value FROM settings WHERE key = 'auto_logout_minutes'").mappings().first()
+    minutes = None
+    if setting:
+        try:
+            minutes = int(setting["value"])
+        except (TypeError, ValueError):
+            minutes = None
+    _auto_logout_cache["minutes"] = minutes
+    _auto_logout_cache["expires_at"] = now + _AUTO_LOGOUT_CACHE_TTL
+    return minutes
+
+
 @app.middleware("http")
 async def update_last_seen(request: Request, call_next):
+    # Periodically refresh the session permission snapshot so role changes
+    # apply to navigation without requiring a new login. Only overwrite on a
+    # successful database load, and throttle retries after a failure.
+    if "session" in request.scope:
+        user_id = request.session.get("user_id")
+        if user_id:
+            now_ts = time.time()
+            last_refresh = request.session.get("_permissions_refreshed_at") or 0
+            if now_ts - last_refresh > _PERMISSIONS_REFRESH_INTERVAL:
+                try:
+                    from .utils.permissions import PermissionChecker
+                    checker = PermissionChecker(request)
+                    perms = checker.get_user_permissions()
+                    if checker._permissions_cache is not None:
+                        request.session["permissions"] = perms
+                except Exception as e:
+                    logging.debug(f"Permission refresh skipped: {e}")
+                request.session["_permissions_refreshed_at"] = now_ts
+
     response = await call_next(request)
 
     if "session" not in request.scope:
@@ -124,18 +168,12 @@ async def update_last_seen(request: Request, call_next):
 
     try:
         # Skip auto-logout checks for authentication/setup endpoints
-        skip_paths = ["/login", "/set-password", "/setup", "/logout", "/static"]
+        skip_paths = ["/login", "/setup", "/logout", "/static"]
         if any(request.url.path.startswith(p) for p in skip_paths):
             return response
 
         # Auto-logout check
-        setting = query("SELECT value FROM settings WHERE key = 'auto_logout_minutes'").mappings().first()
-        minutes = None
-        if setting:
-            try:
-                minutes = int(setting["value"])
-            except Exception:
-                minutes = None
+        minutes = _get_auto_logout_minutes()
 
         if minutes and minutes > 0:
             user = query("SELECT last_seen FROM users WHERE id = :id", {"id": user_id}).mappings().first()
@@ -311,16 +349,80 @@ def _backfill_date_parsed():
             logging.warning(f"date_parsed backfill: unexpected error for {table}: {exc}")
 
 
+def _migrate_oauth_client_secrets():
+    """Encrypt legacy plaintext fetch_accounts.oauth_client_secret values.
+
+    Rows that already decrypt with IMAP_PASSWORD_KEY are skipped, so this is
+    safe to run on every startup. Values that look like Fernet tokens but do
+    not decrypt (for example after a key change) are left untouched so they
+    are not encrypted a second time.
+    """
+    from .utils.crypto import decrypt_password, encrypt_password
+
+    migrated = 0
+    offset = 0
+    while True:
+        try:
+            rows = query(
+                "SELECT id, oauth_client_secret FROM fetch_accounts"
+                " WHERE oauth_client_secret IS NOT NULL AND oauth_client_secret <> ''"
+                f" ORDER BY id LIMIT {_OAUTH_SECRET_MIGRATION_BATCH} OFFSET {offset}",
+                {},
+            ).mappings().all()
+        except Exception as exc:
+            logging.warning(f"oauth_client_secret migration: could not query fetch_accounts: {exc}")
+            return
+
+        if not rows:
+            break
+
+        for row in rows:
+            value = row["oauth_client_secret"]
+            try:
+                decrypt_password(value)
+                continue  # already encrypted with the current key
+            except Exception:
+                pass
+
+            if value.startswith("gAAAAA"):
+                logging.warning(
+                    f"oauth_client_secret migration: skipping row id={row['id']} "
+                    "because it looks encrypted but cannot be decrypted with IMAP_PASSWORD_KEY"
+                )
+                continue
+
+            try:
+                encrypted = encrypt_password(value)
+                execute(
+                    "UPDATE fetch_accounts SET oauth_client_secret = :encrypted"
+                    " WHERE id = :id AND oauth_client_secret = :old",
+                    {"encrypted": encrypted, "id": row["id"], "old": value},
+                )
+                migrated += 1
+            except Exception as exc:
+                logging.warning(
+                    f"oauth_client_secret migration: could not encrypt row id={row['id']}: {exc}"
+                )
+
+        offset += _OAUTH_SECRET_MIGRATION_BATCH
+        if len(rows) < _OAUTH_SECRET_MIGRATION_BATCH:
+            break
+
+    if migrated:
+        log("info", "System", f"Encrypted {migrated} legacy OAuth client secret row(s)", "")
+
+
 # ---------------------------------------------------------
 # Startup / Shutdown Logging
 # ---------------------------------------------------------
 @app.on_event("startup")
 async def startup_event():
     log("info", "System", "Daygle Mail Archiver API started", "")
-    # Run the date_parsed backfill in a thread so it does not block request handling.
-    # Errors are logged inside _backfill_date_parsed; we intentionally don't await the
-    # task so startup completes immediately.
+    # Run the date_parsed backfill and OAuth secret migration in threads so they do
+    # not block request handling. Errors are logged inside each function; we
+    # intentionally don't await the tasks so startup completes immediately.
     asyncio.create_task(asyncio.to_thread(_backfill_date_parsed))
+    asyncio.create_task(asyncio.to_thread(_migrate_oauth_client_secrets))
 
 @app.on_event("shutdown")
 async def shutdown_event():

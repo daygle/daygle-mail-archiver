@@ -35,6 +35,7 @@ os.environ.setdefault("IMAP_PASSWORD_KEY", Fernet.generate_key().decode())
 os.environ.setdefault("SESSION_SECRET", "test-secret")
 
 from src.routes import quarantine as quarantine_mod  # noqa: E402
+from src.utils import email_parser as email_parser_mod  # noqa: E402
 from src.utils.email_parser import compute_signature  # noqa: E402
 from src.utils.permissions import PermissionChecker  # noqa: E402
 
@@ -297,6 +298,46 @@ def test_decrypt_quarantine_raw_plain_and_decrypted():
     assert data == b"secret"
 
 
+def test_decrypt_quarantine_raw_fails_when_key_is_wrong_or_missing():
+    enc = Fernet(Fernet.generate_key()).encrypt(b"secret")
+    wrong_key_fernet = Fernet(Fernet.generate_key())
+
+    data, status = quarantine_mod._decrypt_quarantine_raw(memoryview(enc), wrong_key_fernet)
+    assert (data, status) == (enc, "failed")
+
+    data, status = quarantine_mod._decrypt_quarantine_raw(enc, None)
+    assert (data, status) == (enc, "failed")
+
+
+def test_view_quarantine_encrypted_preview_skips_parsing(monkeypatch):
+    _grant(monkeypatch, ["view_quarantine"])
+    enc = Fernet(Fernet.generate_key()).encrypt(gzip.compress(RAW_EMAIL))
+    item = _item(raw_email=enc)
+    monkeypatch.setattr(quarantine_mod, "query", lambda sql, params=None: FakeResult([item]))
+    monkeypatch.setattr(quarantine_mod, "_get_quarantine_fernet", lambda: Fernet(Fernet.generate_key()))
+    monkeypatch.setattr(quarantine_mod, "get_display_prefs", lambda user_id: ("UTC", "%Y-%m-%d", "%H:%M"))
+    monkeypatch.setattr(quarantine_mod, "decompress", _boom("decompress"))
+    monkeypatch.setattr(quarantine_mod, "compute_signature", _boom("compute_signature"))
+    monkeypatch.setattr(email_parser_mod, "parse_email", _boom("parse_email"))
+
+    captured = {}
+
+    def fake_template_response(name, context):
+        captured["name"] = name
+        captured["context"] = context
+        return SimpleNamespace(status_code=200)
+
+    monkeypatch.setattr(quarantine_mod.templates, "TemplateResponse", fake_template_response)
+
+    response = quarantine_mod.view_quarantine(_req(), 7)
+
+    assert response.status_code == 200
+    assert captured["name"] == "quarantine-view.html"
+    assert captured["context"]["preview"] == "[Encrypted content could not be decrypted]"
+    assert captured["context"]["item"]["integrity"] == "encrypted"
+    assert captured["context"]["item"]["integrity_reason"] == "Could not decrypt file to verify integrity"
+
+
 # ---------------------------------------------------------------------------
 # list_quarantine: signature-less rows short-circuit
 # ---------------------------------------------------------------------------
@@ -311,6 +352,8 @@ def _list_fake_query(rows, captured):
         if "FROM quarantined_emails" in sql and "LIMIT" in sql:
             return FakeResult(rows)
         if "FROM user_table_prefs" in sql:
+            return FakeResult([])
+        if "FROM settings" in sql:
             return FakeResult([])
         raise AssertionError(f"Unexpected query: {str(sql)[:120]}")
     return handler

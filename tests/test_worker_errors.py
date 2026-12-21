@@ -1,0 +1,202 @@
+"""Regression tests for worker error propagation and secret decryption."""
+
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import requests
+from cryptography.fernet import Fernet
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+WORKER_SRC = REPO_ROOT / "worker" / "src"
+sys.path.insert(0, str(WORKER_SRC))
+os.environ.setdefault("DB_DSN", "postgresql+psycopg2://test:test@localhost:5432/test")
+os.environ.setdefault("IMAP_PASSWORD_KEY", Fernet.generate_key().decode())
+
+import worker  # noqa: E402
+from security import encrypt_password  # noqa: E402
+
+
+class _Row:
+    def __init__(self, data):
+        self._data = data
+
+    def mappings(self):
+        return self
+
+    def first(self):
+        return dict(self._data)
+
+
+class _FakeHTTPResponse:
+    status_code = 200
+    text = ""
+
+    def __init__(self, payload):
+        self._payload = payload
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return self._payload
+
+
+def test_process_imap_account_raises_on_decrypt_failure(monkeypatch):
+    monkeypatch.setattr(worker, "log_error", lambda *a, **k: None)
+    account = {
+        "id": 1,
+        "name": "acct",
+        "account_type": "imap",
+        "password_encrypted": "not-a-valid-fernet-token",
+    }
+
+    with pytest.raises(RuntimeError, match="Failed to decrypt password"):
+        worker.process_imap_account(account)
+
+
+def test_process_account_records_error_instead_of_success(monkeypatch):
+    events = []
+
+    def failing_process(account):
+        raise RuntimeError("bad password")
+
+    monkeypatch.setattr(worker, "update_heartbeat", lambda account_id: events.append(("heartbeat", account_id)))
+    monkeypatch.setattr(worker, "process_imap_account", failing_process)
+    monkeypatch.setattr(worker, "log_error", lambda *a, **k: events.append(("log", a)))
+    monkeypatch.setattr(worker, "update_success", lambda account_id: events.append(("success", account_id)))
+    monkeypatch.setattr(worker, "update_error", lambda account_id, msg: events.append(("error", account_id, msg)))
+
+    worker.process_account({"id": 1, "name": "acct", "account_type": "imap"})
+
+    assert ("success", 1) not in events
+    error_events = [e for e in events if e[0] == "error"]
+    assert error_events and "bad password" in error_events[0][2]
+
+
+def test_process_gmail_account_keeps_sync_token_on_message_failure(monkeypatch):
+    class _FailingGmailClient:
+        def __init__(self, token):
+            pass
+
+        def fetch_new_emails(self, last_sync_token):
+            return ["msg-1"]
+
+        def get_message_raw(self, email_id):
+            raise RuntimeError("network failed")
+
+    advanced = []
+    monkeypatch.setattr(worker, "GmailClient", _FailingGmailClient)
+    monkeypatch.setattr(worker, "get_valid_token", lambda account_id, account_type: "token")
+    monkeypatch.setattr(worker, "get_last_sync_token", lambda account_id, folder: None)
+    monkeypatch.setattr(worker, "set_last_sync_token", lambda account_id, folder, token: advanced.append(token))
+    monkeypatch.setattr(worker, "log_error", lambda *a, **k: None)
+
+    with pytest.raises(RuntimeError, match="sync token not advanced"):
+        worker.process_gmail_account({"id": 1, "name": "acct"})
+
+    assert advanced == []
+
+
+def test_process_o365_account_keeps_delta_link_on_message_failure(monkeypatch):
+    class _FailingO365Client:
+        def __init__(self, token):
+            pass
+
+        def fetch_new_emails(self, last_delta_link):
+            return ["msg-1"]
+
+        def get_message_mime(self, email_id):
+            raise RuntimeError("graph failed")
+
+    advanced = []
+    monkeypatch.setattr(worker, "O365Client", _FailingO365Client)
+    monkeypatch.setattr(worker, "get_valid_token", lambda account_id, account_type: "token")
+    monkeypatch.setattr(worker, "get_last_sync_token", lambda account_id, folder: None)
+    monkeypatch.setattr(worker, "set_last_sync_token", lambda account_id, folder, token: advanced.append(token))
+    monkeypatch.setattr(worker, "log_error", lambda *a, **k: None)
+
+    with pytest.raises(RuntimeError, match="delta link not advanced"):
+        worker.process_o365_account({"id": 1, "name": "acct"})
+
+    assert advanced == []
+
+
+class _FailedScanScanner:
+    def requires_scan(self):
+        return True
+
+    def scan(self, raw):
+        return False, None, None, False
+
+
+def test_store_email_raises_when_clamav_scan_does_not_complete(monkeypatch):
+    monkeypatch.setattr(worker, "get_clamav_scanner", lambda: _FailedScanScanner())
+    monkeypatch.setattr(worker, "log_error", lambda *a, **k: None)
+
+    with pytest.raises(RuntimeError, match="ClamAV scan did not complete"):
+        worker.store_email("acct", "INBOX", 1, b"Subject: test\r\n\r\nbody")
+
+
+class _QuarantineScanner:
+    _quarantine_in_db = True
+    _quarantine_encrypt = False
+    _quarantine_key = None
+    _quarantine_retention_days = 90
+
+    def requires_scan(self):
+        return True
+
+    def scan(self, raw):
+        return True, "Eicar-Test", datetime.now(timezone.utc), True
+
+    def get_action(self):
+        return "quarantine"
+
+
+def test_store_email_raises_when_quarantine_insert_fails(monkeypatch):
+    monkeypatch.setattr(worker, "get_clamav_scanner", lambda: _QuarantineScanner())
+    monkeypatch.setattr(worker, "log_error", lambda *a, **k: None)
+    monkeypatch.setattr(worker, "create_alert", lambda *a, **k: None)
+
+    def failing_execute(sql, params=None):
+        if "INSERT INTO quarantined_emails" in sql:
+            raise RuntimeError("quarantine database failed")
+
+    monkeypatch.setattr(worker, "execute", failing_execute)
+
+    with pytest.raises(RuntimeError, match="quarantine database failed"):
+        worker.store_email("acct", "INBOX", 1, b"Subject: test\r\n\r\nbody")
+
+
+@pytest.mark.parametrize("legacy_plaintext", [False, True])
+def test_worker_refresh_sends_decrypted_oauth_client_secret(monkeypatch, legacy_plaintext):
+    client_secret = "client-secret-value"
+    stored_secret = client_secret if legacy_plaintext else encrypt_password(client_secret)
+    row = {
+        "oauth_access_token": encrypt_password("expired-access-token"),
+        "oauth_refresh_token": encrypt_password("refresh-token"),
+        "oauth_token_expiry": datetime.now(timezone.utc) - timedelta(minutes=1),
+        "oauth_client_id": "client-id",
+        "oauth_client_secret": stored_secret,
+    }
+    captured = {}
+
+    def fake_post(url, data=None, timeout=None):
+        captured["data"] = data
+        return _FakeHTTPResponse(
+            {"access_token": "new-access-token", "refresh_token": "new-refresh-token", "expires_in": 3600}
+        )
+
+    monkeypatch.setattr(worker, "query", lambda sql, params=None: _Row(row))
+    monkeypatch.setattr(worker, "execute", lambda sql, params=None: None)
+    monkeypatch.setattr(worker, "log_error", lambda *a, **k: None)
+    monkeypatch.setattr(requests, "post", fake_post)
+
+    token = worker.get_valid_token(5, "gmail")
+
+    assert token == "new-access-token"
+    assert captured["data"]["client_secret"] == client_secret

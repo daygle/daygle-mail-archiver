@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from cryptography.fernet import Fernet
 
 API_DIR = Path(__file__).resolve().parent.parent / "api"
@@ -109,6 +110,11 @@ def test_o365_callback_exchange_requests_write_scope(monkeypatch):
     """The callback must redeem the code with the same write scope that was
     requested at authorization time; a narrower scope yields an access token
     that cannot delete processed messages."""
+    monkeypatch.setattr(
+        oauth.PermissionChecker,
+        "_load_user_permissions",
+        lambda self: ["manage_fetch_accounts"],
+    )
     captured = {}
 
     class _Mappings:
@@ -142,3 +148,77 @@ def test_o365_callback_exchange_requests_write_scope(monkeypatch):
     # never the narrower read-only one.
     assert captured["data"]["scope"] == oauth.O365_SCOPE
     assert captured["data"]["scope"] == "https://graph.microsoft.com/Mail.ReadWrite offline_access"
+
+
+@pytest.mark.parametrize(
+    "provider,action",
+    [
+        ("gmail", "start"),
+        ("gmail", "callback"),
+        ("o365", "start"),
+        ("o365", "callback"),
+    ],
+)
+def test_oauth_denied_without_permission(monkeypatch, provider, action):
+    monkeypatch.setattr(oauth.PermissionChecker, "_load_user_permissions", lambda self: [])
+    logs = []
+    monkeypatch.setattr(oauth, "log", lambda *args: logs.append(args))
+
+    def boom(*args, **kwargs):
+        raise AssertionError("denied OAuth flow must not query the database or network")
+
+    monkeypatch.setattr(oauth, "query", boom)
+    monkeypatch.setattr(oauth.requests, "post", boom)
+
+    req = FakeRequest(session={
+        "user_id": 1,
+        "username": "u",
+        f"oauth_state_{provider}_5": "st",
+    })
+    handler = getattr(oauth, f"{provider}_oauth_{action}")
+    if action == "callback":
+        response = handler(req, 5, code="CODE", state="st")
+    else:
+        response = handler(req, 5)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/dashboard"
+    assert any("Unauthorized OAuth" in entry[2] for entry in logs)
+
+
+def test_gmail_callback_sends_decrypted_client_secret(monkeypatch):
+    monkeypatch.setattr(
+        oauth.PermissionChecker,
+        "_load_user_permissions",
+        lambda self: ["manage_fetch_accounts"],
+    )
+    encrypted_secret = oauth.encrypt_password("real-client-secret")
+    captured = {}
+
+    class _Mappings:
+        def first(self):
+            return {"oauth_client_id": "client", "oauth_client_secret": encrypted_secret}
+
+    class _Result:
+        def mappings(self):
+            return _Mappings()
+
+    monkeypatch.setattr(oauth, "query", lambda sql, params=None: _Result())
+    monkeypatch.setattr(oauth, "execute", lambda sql, params=None: None)
+    monkeypatch.setattr(oauth, "log", lambda *args, **kwargs: None)
+    monkeypatch.setattr(oauth, "_build_redirect_uri", lambda req, prov, aid: "http://api:8000/oauth/gmail/callback/5")
+
+    def fake_post(url, data=None, timeout=None):
+        captured["data"] = data
+        resp = SimpleNamespace(status_code=200)
+        resp.raise_for_status = lambda: None
+        resp.json = lambda: {"access_token": "tok", "refresh_token": "rtok", "expires_in": 3600}
+        return resp
+
+    monkeypatch.setattr(oauth.requests, "post", fake_post)
+
+    req = FakeRequest(session={"user_id": 1, "username": "u", "oauth_state_gmail_5": "st"})
+    resp = oauth.gmail_oauth_callback(req, 5, code="CODE", state="st")
+
+    assert resp.status_code == 303
+    assert captured["data"]["client_secret"] == "real-client-secret"

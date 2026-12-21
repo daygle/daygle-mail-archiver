@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from pathlib import Path
 
 from db import query, execute
-from security import decrypt_password
+from security import decrypt_password, decrypt_oauth_secret
 from imap_client import ImapConnection
 from gmail_client import GmailClient
 from o365_client import O365Client
@@ -402,7 +402,11 @@ def store_email(
     if date_header:
         try:
             date_parsed = parsedate_to_datetime(date_header)
-        except (ValueError, TypeError):
+            # Dates without a timezone offset parse as naive; store them as UTC
+            # instead of handing a naive datetime to a timestamptz column.
+            if date_parsed is not None and date_parsed.tzinfo is None:
+                date_parsed = date_parsed.replace(tzinfo=timezone.utc)
+        except (ValueError, TypeError, OverflowError):
             date_parsed = None
     message_id_raw = msg.get("Message-ID")
     message_id = decode_header(message_id_raw) if message_id_raw is not None else None
@@ -649,8 +653,9 @@ def process_imap_account(account):
     except Exception as e:
         msg = f"Failed to decrypt password for account {account_id}: {e}"
         log_error(source, msg)
-        update_error(account_id, msg)
-        return
+        # Re-raise so process_account records the failure instead of marking
+        # the account as successfully synced.
+        raise RuntimeError(msg)
     # Wrap IMAP connection and mailbox operations in a retry loop to tolerate
     # transient network/DNS issues (e.g. during server reboot).
     import socket
@@ -817,11 +822,14 @@ def process_gmail_account(account):
             log_error(source, f"Failed to fetch Gmail email {email_id}: {e}")
             break
 
-    # Update sync token for next run (only when every message was handled)
-    if not had_error:
-        new_sync_token = client.get_sync_token()
-        if new_sync_token:
-            set_last_sync_token(account_id, folder, new_sync_token)
+    # Leave the sync token unchanged on failure so the failed message is retried,
+    # and raise so process_account records the error instead of clearing it.
+    if had_error:
+        raise RuntimeError(f"One or more Gmail emails failed for account {account_id}; sync token not advanced")
+
+    new_sync_token = client.get_sync_token()
+    if new_sync_token:
+        set_last_sync_token(account_id, folder, new_sync_token)
 
 
 def process_o365_account(account):
@@ -870,11 +878,14 @@ def process_o365_account(account):
             log_error(source, f"Failed to fetch O365 email {email_id}: {e}")
             break
 
-    # Update delta link for next run (only when every message was handled)
-    if not had_error:
-        new_delta_link = client.get_delta_link()
-        if new_delta_link:
-            set_last_sync_token(account_id, folder, new_delta_link)
+    # Leave the delta link unchanged on failure so the failed message is retried,
+    # and raise so process_account records the error instead of clearing it.
+    if had_error:
+        raise RuntimeError(f"One or more Office 365 emails failed for account {account_id}; delta link not advanced")
+
+    new_delta_link = client.get_delta_link()
+    if new_delta_link:
+        set_last_sync_token(account_id, folder, new_delta_link)
 
 
 def get_last_sync_token(account_id: int, folder: str) -> str:
@@ -960,7 +971,7 @@ def get_valid_token(account_id: int, account_type: str) -> str:
                     token_url,
                     data={
                         "client_id": row["oauth_client_id"],
-                        "client_secret": row["oauth_client_secret"],
+                        "client_secret": decrypt_oauth_secret(row["oauth_client_secret"]),
                         "refresh_token": refresh_token,
                         "grant_type": "refresh_token"
                     },
@@ -1052,7 +1063,7 @@ def _delete_from_mail_servers(records, accounts_by_name, source_key="source", fo
                     try:
                         conn.select(_quote_imap_folder(folder), readonly=False)
                         for uid in uids:
-                            if uid:  # Only try to delete if UID exists
+                            if uid and uid > 0:  # Only real server UIDs (imports use negative UIDs)
                                 try:
                                     conn.uid("STORE", str(uid), "+FLAGS", "(\\Deleted)")
                                 except Exception:
@@ -1191,11 +1202,13 @@ def purge_old_emails():
                     uid_key="original_uid",
                 )
 
-            # Delete quarantined emails from database
-            deleted = query("""
+            # Delete quarantined emails from database. RETURNING rowcount is not
+            # reliable across drivers, so count the returned rows instead.
+            deleted_rows = query("""
                 DELETE FROM quarantined_emails
                 WHERE COALESCE(expires_at, quarantined_at) < :cutoff RETURNING id
-            """, {"cutoff": quarantine_cutoff}).rowcount
+            """, {"cutoff": quarantine_cutoff}).all()
+            deleted = len(deleted_rows)
 
             if deleted:
                 # Track quarantined email deletions

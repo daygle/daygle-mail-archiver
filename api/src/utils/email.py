@@ -43,15 +43,40 @@ def get_smtp_config() -> dict:
             # Value is either plaintext (legacy) or crypto unavailable; use as-is
 
     return {
-        'enabled': settings.get('smtp_enabled', 'false').lower() == 'true',
-        'host': settings.get('smtp_host', ''),
+        'enabled': str(settings.get('smtp_enabled') or 'false').strip().lower() == 'true',
+        'host': settings.get('smtp_host') or '',
         'port': port,
-        'username': settings.get('smtp_username', ''),
-        'password': raw_password,
-        'use_tls': settings.get('smtp_use_tls', 'true').lower() == 'true',
-        'from_email': settings.get('smtp_from_email', ''),
-        'from_name': settings.get('smtp_from_name', 'Daygle Mail Archiver')
+        'username': settings.get('smtp_username') or '',
+        'password': raw_password or '',
+        'use_tls': str(settings.get('smtp_use_tls') or 'true').strip().lower() == 'true',
+        'from_email': settings.get('smtp_from_email') or '',
+        'from_name': settings.get('smtp_from_name') or 'Daygle Mail Archiver'
     }
+
+
+def _open_smtp_connection(config: dict):
+    """Open an authenticated-ready SMTP connection using the given config."""
+    if config['use_tls']:
+        server = smtplib.SMTP(config['host'], config['port'], timeout=30)
+        server.starttls(context=ssl.create_default_context())
+    else:
+        server = smtplib.SMTP_SSL(
+            config['host'], config['port'], timeout=30, context=ssl.create_default_context()
+        )
+    return server
+
+
+def _close_smtp_connection(server) -> None:
+    """Best-effort SMTP shutdown that never raises."""
+    if server is None:
+        return
+    try:
+        server.quit()
+    except Exception:
+        try:
+            server.close()
+        except Exception:
+            pass
 
 
 def send_email(
@@ -86,6 +111,7 @@ def send_email(
         log("error", "Email", "SMTP configuration incomplete - missing host or from_email", "")
         return False
 
+    server = None
     try:
         # Create message
         msg = MIMEMultipart('alternative')
@@ -96,19 +122,14 @@ def send_email(
         if cc:
             msg['Cc'] = ', '.join(cc)
 
-        # Add plain text body
-        msg.attach(MIMEText(body, 'plain'))
+        # Add plain text body (UTF-8 so non-ASCII text is encoded correctly)
+        msg.attach(MIMEText(body, 'plain', 'utf-8'))
 
         # Add HTML body if provided
         if html_body:
-            msg.attach(MIMEText(html_body, 'html'))
+            msg.attach(MIMEText(html_body, 'html', 'utf-8'))
 
-        # Create SMTP connection
-        if config['use_tls']:
-            server = smtplib.SMTP(config['host'], config['port'])
-            server.starttls(context=ssl.create_default_context())
-        else:
-            server = smtplib.SMTP_SSL(config['host'], config['port'], context=ssl.create_default_context())
+        server = _open_smtp_connection(config)
 
         # Login if credentials provided
         if config['username'] and config['password']:
@@ -123,7 +144,6 @@ def send_email(
 
         # Send email
         server.sendmail(config['from_email'], recipients, msg.as_string())
-        server.quit()
 
         log("info", "Email", f"Email sent successfully to {to_email}", f"Subject: {subject}")
         return True
@@ -131,6 +151,9 @@ def send_email(
     except Exception as e:
         log("error", "Email", f"Failed to send email to {to_email}: {str(e)}", f"Subject: {subject}")
         return False
+
+    finally:
+        _close_smtp_connection(server)
 
 
 def send_alert_email(
@@ -220,13 +243,9 @@ def test_smtp_connection(recipient_email: str, user_id: int = None) -> tuple[boo
     if not recipient_email:
         return False, "Recipient email address is required"
 
+    server = None
     try:
-        # Create SMTP connection
-        if config['use_tls']:
-            server = smtplib.SMTP(config['host'], config['port'])
-            server.starttls(context=ssl.create_default_context())
-        else:
-            server = smtplib.SMTP_SSL(config['host'], config['port'], context=ssl.create_default_context())
+        server = _open_smtp_connection(config)
 
         # Login if credentials provided
         if config['username'] and config['password']:
@@ -253,15 +272,17 @@ SMTP Configuration Test Details:
 If you received this email, your SMTP configuration is working correctly.
 """
 
-        msg = MIMEText(test_body)
+        msg = MIMEText(test_body, 'plain', 'utf-8')
         msg['Subject'] = test_subject
         msg['From'] = formataddr((config['from_name'], config['from_email']))
         msg['To'] = recipient_email
 
         server.sendmail(config['from_email'], recipient_email, msg.as_string())
-        server.quit()
 
         return True, f"SMTP connection successful - test email sent to {recipient_email}"
 
     except Exception as e:
         return False, f"SMTP test failed: {str(e)}"
+
+    finally:
+        _close_smtp_connection(server)

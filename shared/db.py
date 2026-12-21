@@ -18,13 +18,15 @@ from sqlalchemy import create_engine, text
 class MaterializedResult:
     """A small wrapper for materialized query results.
 
-    Supports `.mappings().first()`, `.mappings().all()`, iteration and exposes
-    `.rowcount` for callers that check it after DML statements.
+    Supports ``.mappings().first()``, ``.mappings().all()``, ``.fetchone()``,
+    ``.fetchall()``, iteration and exposes ``.rowcount`` for callers that check
+    it after DML statements. All rows are read before the connection closes.
     """
 
-    def __init__(self, rows, rowcount=None):
+    def __init__(self, rows, rowcount=None, returns_rows=False):
         self._rows = rows
         self.rowcount = rowcount
+        self._returns_rows = returns_rows
 
     def mappings(self):
         return self
@@ -34,6 +36,12 @@ class MaterializedResult:
 
     def first(self):
         return self._rows[0] if self._rows else None
+
+    def fetchone(self):
+        return self.first()
+
+    def fetchall(self):
+        return self._rows
 
     def __iter__(self):
         return iter(self._rows)
@@ -49,7 +57,9 @@ class Database:
     """
 
     def __init__(self, dsn: str):
-        self.engine = create_engine(dsn, future=True)
+        # pool_pre_ping drops dead pooled connections (e.g. after a database
+        # restart) instead of letting the next request fail with a stale socket.
+        self.engine = create_engine(dsn, future=True, pool_pre_ping=True)
 
     @contextmanager
     def transaction(self):
@@ -68,21 +78,37 @@ class Database:
     def query(self, sql: str, params=None):
         """Execute a query and fully materialize results before closing the connection.
 
-        If the statement returns rows, materialize them. Otherwise return an
-        empty materialized result but preserve `rowcount` so callers can
-        inspect it.
+        If the statement returns rows (including ``RETURNING`` clauses),
+        materialize them as mappings. Otherwise return an empty materialized
+        result. ``rowcount`` is preserved for callers that inspect it; for
+        statements that return rows it is derived from the fetched row count.
         """
         with self.engine.begin() as conn:
             result = conn.execute(text(sql), params or {})
-            rowcount = result.rowcount
-            if getattr(result, "returns_rows", False):
+            returns_rows = bool(getattr(result, "returns_rows", False))
+            if returns_rows:
                 rows = result.mappings().all()
+                rowcount = len(rows)
             else:
                 rows = []
+                rowcount = result.rowcount
 
-        return MaterializedResult(rows, rowcount=rowcount)
+        return MaterializedResult(rows, rowcount=rowcount, returns_rows=returns_rows)
 
     def execute(self, sql: str, params=None):
-        """Execute a SQL statement without returning results."""
+        """Execute a SQL statement and materialize any returned rows.
+
+        ``RETURNING`` results are read inside the transaction so callers can
+        use ``.fetchone()`` / ``.fetchall()`` after the connection is closed.
+        """
         with self.engine.begin() as conn:
-            return conn.execute(text(sql), params or {})
+            result = conn.execute(text(sql), params or {})
+            returns_rows = bool(getattr(result, "returns_rows", False))
+            if returns_rows:
+                rows = result.fetchall()
+                rowcount = len(rows)
+            else:
+                rows = []
+                rowcount = result.rowcount
+
+        return MaterializedResult(rows, rowcount=rowcount, returns_rows=returns_rows)

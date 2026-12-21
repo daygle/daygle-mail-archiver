@@ -2,16 +2,23 @@ from fastapi import APIRouter, Request, Form, Body
 from fastapi.responses import JSONResponse, RedirectResponse
 import bcrypt
 import re
+import pytz
 
 from ..utils.db import query, execute
 from ..utils.logger import log
 from ..utils.templates import templates
-from ..utils.permissions import require_permission, PERMISSIONS
+from ..utils.permissions import PermissionChecker, require_permission, PERMISSIONS
 from ..utils.i18n import get_gettext, request_gettext
 from ..utils.timezone import format_datetime, get_display_prefs, invalidate_display_prefs
 from ..utils.table_prefs import get_hidden_columns, save_hidden_columns, HIDEABLE_COLUMNS
 
 router = APIRouter()
+
+ALLOWED_DATE_FORMATS = ("%d/%m/%Y", "%Y-%m-%d", "%m/%d/%Y", "%d %b %Y", "%B %d, %Y")
+ALLOWED_TIME_FORMATS = ("%H:%M", "%H:%M:%S", "%I:%M %p", "%I:%M:%S %p")
+ALLOWED_THEMES = ("system", "light", "dark")
+ALLOWED_LANGUAGES = ("en", "es", "fr", "de", "zh")
+_KNOWN_TIMEZONES = frozenset(pytz.all_timezones)
 
 
 def flash(request: Request, message, category: str = "info"):
@@ -29,7 +36,13 @@ def get_user_profile(
     _=require_permission(PERMISSIONS["manage_own_profile"])
 ):
     user_id = request.session.get("user_id")
-    permissions = request.session.get("permissions", [])
+    # Resolve permissions from the database instead of returning the session
+    # copy captured at login, so role changes apply without re-login.
+    try:
+        permissions = PermissionChecker(request).get_user_permissions()
+    except Exception:
+        permissions = request.session.get("permissions", [])
+    request.session["permissions"] = permissions
 
     return {
         "user_id": user_id,
@@ -49,7 +62,10 @@ def profile_form(
 
     # Get auto-logout setting for online/offline calculation
     auto_logout_setting = query("SELECT value FROM settings WHERE key = 'auto_logout_minutes' ").mappings().first()
-    auto_logout_minutes = int(auto_logout_setting["value"]) if auto_logout_setting else 60
+    try:
+        auto_logout_minutes = int(auto_logout_setting["value"]) if auto_logout_setting else 60
+    except (TypeError, ValueError):
+        auto_logout_minutes = 60
 
     user = query("""
         SELECT username, first_name, last_name, email, last_login, last_login_ip, last_seen, created_at
@@ -338,6 +354,24 @@ def update_user_settings(
     # Validate page_size
     if page_size < 10 or page_size > 500:
         flash(request, _("Items per page must be between 10 and 500."), "error")
+        return RedirectResponse("/user-settings", status_code=303)
+
+    # Validate the remaining preference values against known-good sets so a
+    # crafted request cannot store a broken format, timezone or theme.
+    if date_format not in ALLOWED_DATE_FORMATS or time_format not in ALLOWED_TIME_FORMATS:
+        flash(request, "Invalid date or time format selected.", "error")
+        return RedirectResponse("/user-settings", status_code=303)
+    if timezone not in _KNOWN_TIMEZONES:
+        flash(request, "Unknown timezone selected.", "error")
+        return RedirectResponse("/user-settings", status_code=303)
+    if theme not in ALLOWED_THEMES:
+        flash(request, "Invalid theme selected.", "error")
+        return RedirectResponse("/user-settings", status_code=303)
+    if not re.match(r"^#[0-9a-fA-F]{6}$", avatar_color or ""):
+        flash(request, "Invalid avatar color selected.", "error")
+        return RedirectResponse("/user-settings", status_code=303)
+    if language not in ALLOWED_LANGUAGES:
+        flash(request, "Invalid language selected.", "error")
         return RedirectResponse("/user-settings", status_code=303)
 
     try:

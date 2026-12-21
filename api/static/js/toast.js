@@ -34,7 +34,21 @@
             toastEl.setAttribute('aria-live','assertive');
             toastEl.setAttribute('aria-atomic','true');
             toastEl.style.minWidth = '180px';
-            toastEl.innerHTML = '\n                <div class="d-flex">\n                    <div class="toast-body">' + (message || '') + '</div>\n                    <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast" aria-label="Close"></button>\n                </div>\n            ';
+            // Build the toast with DOM nodes and textContent so flash messages
+            // containing HTML (e.g. user or account names) cannot inject markup.
+            var wrapper = document.createElement('div');
+            wrapper.className = 'd-flex';
+            var body = document.createElement('div');
+            body.className = 'toast-body';
+            body.textContent = message == null ? '' : String(message);
+            var closeBtn = document.createElement('button');
+            closeBtn.type = 'button';
+            closeBtn.className = 'btn-close btn-close-white me-2 m-auto';
+            closeBtn.setAttribute('data-bs-dismiss', 'toast');
+            closeBtn.setAttribute('aria-label', 'Close');
+            wrapper.appendChild(body);
+            wrapper.appendChild(closeBtn);
+            toastEl.appendChild(wrapper);
 
             container.appendChild(toastEl);
 

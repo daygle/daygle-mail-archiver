@@ -31,7 +31,10 @@ def list_users(
 ):
     # Get auto-logout setting for online/offline calculation
     auto_logout_setting = query("SELECT value FROM settings WHERE key = 'auto_logout_minutes'").mappings().first()
-    auto_logout_minutes = int(auto_logout_setting["value"]) if auto_logout_setting else 60
+    try:
+        auto_logout_minutes = int(auto_logout_setting["value"]) if auto_logout_setting else 60
+    except (TypeError, ValueError):
+        auto_logout_minutes = 60
 
     users = query("""
         SELECT 
@@ -207,7 +210,10 @@ def get_user(
     try:
         # Get auto-logout setting for online/offline calculation
         auto_logout_setting = query("SELECT value FROM settings WHERE key = 'auto_logout_minutes'").mappings().first()
-        auto_logout_minutes = int(auto_logout_setting["value"]) if auto_logout_setting else 60
+        try:
+            auto_logout_minutes = int(auto_logout_setting["value"]) if auto_logout_setting else 60
+        except (TypeError, ValueError):
+            auto_logout_minutes = 60
 
         user = query("""
             SELECT id, username, first_name, last_name, email,
