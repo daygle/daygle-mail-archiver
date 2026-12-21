@@ -79,14 +79,6 @@ _session_https_only = (get_config("SESSION_HTTPS_ONLY", "false") or "false").str
 # the security middleware can read and update request.session.
 app.add_middleware(SecurityMiddleware)
 
-app.add_middleware(
-    SessionMiddleware,
-    secret_key=SESSION_SECRET,
-    max_age=86400,  # 24 hours
-    same_site="lax",
-    https_only=_session_https_only,
-)
-
 # ---------------------------------------------------------
 # Security Headers Middleware
 # ---------------------------------------------------------
@@ -211,6 +203,17 @@ async def update_last_seen(request: Request, call_next):
         logging.error(f"Failed to update last_seen or auto-logout: {e}")
 
     return response
+
+
+# Register SessionMiddleware after the decorator-based middleware so session
+# data is loaded before update_last_seen runs its permission refresh.
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=SESSION_SECRET,
+    max_age=86400,  # 24 hours
+    same_site="lax",
+    https_only=_session_https_only,
+)
 
 # ---------------------------------------------------------
 # Global Exception Handlers

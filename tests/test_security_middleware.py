@@ -189,6 +189,121 @@ def test_csrf_requires_matching_header_or_form_token_and_preserves_body():
     assert "CSRF" in json.loads(body)["error"]
 
 
+def test_urlencoded_field_name_is_decoded_before_token_collection():
+    app = _build_csrf_app()
+    _, headers, body = _call(app, "GET", "/token")
+    token = json.loads(body)["token"]
+    cookie = _cookie_header(headers)
+    form_body = f"csrf%5Ftoken={urllib.parse.quote(token, safe='')}&foo=bar".encode()
+
+    status, _, body = _call(
+        app,
+        "POST",
+        "/submit",
+        headers={"content-type": "application/x-www-form-urlencoded"},
+        body=form_body,
+        cookie=cookie,
+    )
+
+    assert status == 200
+    assert json.loads(body)["body"] == form_body.decode("utf-8")
+
+
+def test_multipart_part_count_limit_rejects_large_form(monkeypatch):
+    monkeypatch.setattr(mw, "_CSRF_MAX_FORM_PARTS", 4)
+    app = _build_csrf_app()
+    _, headers, body = _call(app, "GET", "/token")
+    token = json.loads(body)["token"]
+    cookie = _cookie_header(headers)
+    boundary = "----dayglelimitboundary"
+
+    def build_form(extra_parts):
+        parts = [
+            f"--{boundary}\r\n"
+            "Content-Disposition: form-data; name=\"csrf_token\"\r\n\r\n"
+            f"{token}\r\n"
+        ]
+        for index in range(extra_parts):
+            parts.append(
+                f"--{boundary}\r\n"
+                f"Content-Disposition: form-data; name=\"f{index}\"\r\n\r\n"
+                "x\r\n"
+            )
+        parts.append(f"--{boundary}--\r\n")
+        return "".join(parts).encode()
+
+    headers_out = {"content-type": f"multipart/form-data; boundary={boundary}"}
+    status, _, _ = _call(
+        app,
+        "POST",
+        "/submit",
+        headers=headers_out,
+        body=build_form(3),
+        cookie=cookie,
+    )
+    assert status == 200
+
+    status, _, _ = _call(
+        app,
+        "POST",
+        "/submit",
+        headers=headers_out,
+        body=build_form(4),
+        cookie=cookie,
+    )
+    assert status == 403
+
+
+def test_urlencoded_field_count_limit_rejects_large_form(monkeypatch):
+    monkeypatch.setattr(mw, "_CSRF_MAX_FORM_PARTS", 3)
+    app = _build_csrf_app()
+    _, headers, body = _call(app, "GET", "/token")
+    token = json.loads(body)["token"]
+    cookie = _cookie_header(headers)
+
+    def build_form(extra_fields):
+        fields = {"csrf_token": token}
+        for index in range(extra_fields):
+            fields[f"f{index}"] = "x"
+        return urllib.parse.urlencode(fields).encode()
+
+    status, _, _ = _call(
+        app,
+        "POST",
+        "/submit",
+        headers={"content-type": "application/x-www-form-urlencoded"},
+        body=build_form(2),
+        cookie=cookie,
+    )
+    assert status == 200
+
+    status, _, _ = _call(
+        app,
+        "POST",
+        "/submit",
+        headers={"content-type": "application/x-www-form-urlencoded"},
+        body=build_form(3),
+        cookie=cookie,
+    )
+    assert status == 403
+
+
+def test_session_middleware_wraps_permission_refresh():
+    from starlette.middleware.sessions import SessionMiddleware  # noqa: E402
+    from src import app as app_module  # noqa: E402
+
+    stack = app_module.app.user_middleware
+    session_index = next(
+        index for index, middleware in enumerate(stack)
+        if middleware.cls is SessionMiddleware
+    )
+    refresh_index = next(
+        index for index, middleware in enumerate(stack)
+        if getattr(middleware.kwargs.get("dispatch"), "__name__", "") == "update_last_seen"
+    )
+    assert session_index < refresh_index
+
+
 def test_csrf_form_post_streaming_response_survives_replay():
     app = _build_csrf_app()
     _, headers, body = _call(app, "GET", "/token")

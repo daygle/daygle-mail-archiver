@@ -31,6 +31,7 @@ UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _CSRF_SPOOL_MAX_MEMORY = 1024 * 1024
 _CSRF_REPLAY_CHUNK_SIZE = 64 * 1024
 _CSRF_MAX_FORM_BODY_SIZE = 512 * 1024 * 1024
+_CSRF_MAX_FORM_PARTS = 1000
 _CSRF_MAX_TOKEN_BYTES = 4096
 _SpooledTemporaryFile = tempfile.SpooledTemporaryFile
 
@@ -46,6 +47,10 @@ _SESSION_CHECK_SKIP_PATHS = (
 
 
 class _BodyTooLarge(Exception):
+    pass
+
+
+class _TooManyFormParts(Exception):
     pass
 
 
@@ -97,12 +102,18 @@ class _UrlencodedTokenExtractor:
         self._value = bytearray()
         self._name_overflow = False
         self._value_overflow = False
+        self._is_token_field = None
+        self._field_count = 0
 
     def on_field_start(self):
+        self._field_count += 1
+        if self._field_count > _CSRF_MAX_FORM_PARTS:
+            raise _TooManyFormParts()
         self._name = bytearray()
         self._value = bytearray()
         self._name_overflow = False
         self._value_overflow = False
+        self._is_token_field = None
 
     def on_field_name(self, data, start, end):
         if self._name_overflow:
@@ -114,13 +125,19 @@ class _UrlencodedTokenExtractor:
             return
         self._name.extend(chunk)
 
+    def _resolve_field_name(self):
+        if self._is_token_field is None:
+            try:
+                name = unquote_plus(self._name.decode("latin-1"))
+                self._is_token_field = name == CSRF_FORM_FIELD
+            except Exception:
+                self._is_token_field = False
+
     def on_field_data(self, data, start, end):
-        if (
-            self.token is not None
-            or self._name_overflow
-            or self._value_overflow
-            or bytes(self._name) != b"csrf_token"
-        ):
+        if self.token is not None or self._name_overflow or self._value_overflow:
+            return
+        self._resolve_field_name()
+        if not self._is_token_field:
             return
         chunk = data[start:end]
         if len(self._value) + len(chunk) > _CSRF_MAX_TOKEN_BYTES:
@@ -132,10 +149,11 @@ class _UrlencodedTokenExtractor:
     def on_field_end(self):
         if self.token is not None or self._name_overflow or self._value_overflow:
             return
+        self._resolve_field_name()
+        if not self._is_token_field:
+            return
         try:
-            name = unquote_plus(self._name.decode("latin-1"))
-            if name == CSRF_FORM_FIELD:
-                self.token = unquote_plus(self._value.decode("latin-1"))
+            self.token = unquote_plus(self._value.decode("latin-1"))
         except Exception:
             self.token = None
 
@@ -151,8 +169,12 @@ class _MultipartTokenExtractor:
         self._current_is_token = False
         self._value = bytearray()
         self._value_overflow = False
+        self._part_count = 0
 
     def on_part_begin(self):
+        self._part_count += 1
+        if self._part_count > _CSRF_MAX_FORM_PARTS:
+            raise _TooManyFormParts()
         self._header_name = bytearray()
         self._header_value = bytearray()
         self._disposition = None
