@@ -3,6 +3,7 @@ Simplified ClamAV scanner for API import functionality.
 """
 import os
 import sys
+import time
 import pyclamd
 from pathlib import Path
 from typing import Optional, Tuple
@@ -56,10 +57,16 @@ class ClamAVScanner:
         self._enabled = True
         self._settings_error = False
         self._action = "quarantine"
+        # Settings are re-read periodically so UI changes apply without an API
+        # restart, matching the worker scanner.
+        self._settings_refresh_interval = 30.0
+        self._last_settings_load = 0.0
         self._load_settings()
+        self._last_settings_load = time.monotonic()
 
     def _load_settings(self):
         """Load ClamAV settings from database, with environment variable fallbacks."""
+        previous_endpoint = (self.host, self.port)
         try:
             settings = query(
                 """
@@ -70,29 +77,46 @@ class ClamAVScanner:
 
             settings_dict = {s['key']: s['value'] for s in settings}
 
-            self._enabled = settings_dict.get('clamav_enabled', 'true').lower() == 'true'
-            self._action = settings_dict.get('clamav_action', 'quarantine')
-            self.host = settings_dict.get('clamav_host', os.getenv('CLAMAV_HOST', 'clamav'))
-            self.port = int(settings_dict.get('clamav_port', os.getenv('CLAMAV_PORT', '3310')))
+            self._enabled = str(settings_dict.get('clamav_enabled', 'true')).strip().lower() == 'true'
+            self._action = settings_dict.get('clamav_action') or 'quarantine'
+            self.host = settings_dict.get('clamav_host') or os.getenv('CLAMAV_HOST', 'clamav')
+            try:
+                self.port = int(settings_dict.get('clamav_port', os.getenv('CLAMAV_PORT', '3310')))
+            except (TypeError, ValueError):
+                self.port = int(os.getenv('CLAMAV_PORT', '3310'))
             try:
                 # Honour the globally-configured scan size limit (bytes)
                 self.MAX_SCAN_SIZE = int(settings_dict.get('clamav_max_file_size', self.MAX_SCAN_SIZE))
             except (ValueError, TypeError):
                 pass
+            if (self.host, self.port) != previous_endpoint:
+                self._scanner = None
+            self._settings_error = False
 
         except Exception as e:
             log("warning", "ClamAV", f"Failed to load ClamAV settings: {e}", "")
             # Keep a distinct not-ready state so callers do not silently store
             # an email without a scan when settings cannot be read.
             self._settings_error = True
+            self._enabled = False
             # Use environment variables or defaults if settings can't be loaded
-            self._enabled = os.getenv('CLAMAV_ENABLED', 'true').lower() == 'true'
-            self._action = os.getenv('CLAMAV_ACTION', 'quarantine')
             self.host = os.getenv('CLAMAV_HOST', 'clamav')
-            self.port = int(os.getenv('CLAMAV_PORT', '3310'))
+            self._action = os.getenv('CLAMAV_ACTION', 'quarantine')
+            try:
+                self.port = int(os.getenv('CLAMAV_PORT', '3310'))
+            except (TypeError, ValueError):
+                self.port = 3310
+
+    def refresh_settings(self, force: bool = False):
+        """Refresh settings periodically so UI changes apply without a restart."""
+        now = time.monotonic()
+        if force or now - self._last_settings_load >= self._settings_refresh_interval:
+            self._load_settings()
+            self._last_settings_load = now
 
     def is_enabled(self) -> bool:
         """Check if virus scanning is enabled."""
+        self.refresh_settings()
         return self._enabled
 
     def get_action(self) -> str:
@@ -101,6 +125,7 @@ class ClamAVScanner:
 
     def requires_scan(self) -> bool:
         """Whether an email must be scanned before it may be archived."""
+        self.refresh_settings()
         return self._enabled or self._settings_error
 
     def _connect(self):
@@ -138,6 +163,7 @@ class ClamAVScanner:
             claiming otherwise would corrupt the unscanned filter and the scan
             coverage metrics).
         """
+        self.refresh_settings()
         if not self._enabled:
             return False, None, None, False
 

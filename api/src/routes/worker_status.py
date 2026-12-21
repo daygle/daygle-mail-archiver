@@ -78,9 +78,12 @@ def get_clamav_status() -> dict:
         log("warning", "ClamAV Status", f"Failed to load ClamAV settings: {e}", "")
         settings_dict = {}
 
-    enabled = settings_dict.get("clamav_enabled", "true").lower() == "true"
-    host = settings_dict.get("clamav_host", "clamav")
-    port = int(settings_dict.get("clamav_port", "3310"))
+    enabled = str(settings_dict.get("clamav_enabled") or "true").strip().lower() == "true"
+    host = settings_dict.get("clamav_host") or "clamav"
+    try:
+        port = int(settings_dict.get("clamav_port", 3310))
+    except (TypeError, ValueError):
+        port = 3310
 
     if not enabled:
         return {"enabled": False, "connected": False, "version": None, "host": host, "port": port}

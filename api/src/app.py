@@ -1,4 +1,5 @@
 import asyncio
+import time
 from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
@@ -109,10 +110,52 @@ async def check_setup_completion(request: Request, call_next):
     return await call_next(request)
 
 # ---------------------------------------------------------
-# NEW: Last Seen + IP Tracking Middleware
+# Last Seen + IP Tracking Middleware
 # ---------------------------------------------------------
+# Short-TTL cache for the auto-logout setting so the per-request middleware
+# does not issue an extra settings query on every authenticated request.
+_auto_logout_cache = {"minutes": None, "expires_at": 0.0}
+_AUTO_LOGOUT_CACHE_TTL = 30.0
+_PERMISSIONS_REFRESH_INTERVAL = 60.0
+
+
+def _get_auto_logout_minutes():
+    now = time.monotonic()
+    if now < _auto_logout_cache["expires_at"]:
+        return _auto_logout_cache["minutes"]
+    setting = query("SELECT value FROM settings WHERE key = 'auto_logout_minutes'").mappings().first()
+    minutes = None
+    if setting:
+        try:
+            minutes = int(setting["value"])
+        except (TypeError, ValueError):
+            minutes = None
+    _auto_logout_cache["minutes"] = minutes
+    _auto_logout_cache["expires_at"] = now + _AUTO_LOGOUT_CACHE_TTL
+    return minutes
+
+
 @app.middleware("http")
 async def update_last_seen(request: Request, call_next):
+    # Periodically refresh the session permission snapshot so role changes
+    # apply to navigation without requiring a new login. Only overwrite on a
+    # successful database load, and throttle retries after a failure.
+    if "session" in request.scope:
+        user_id = request.session.get("user_id")
+        if user_id:
+            now_ts = time.time()
+            last_refresh = request.session.get("_permissions_refreshed_at") or 0
+            if now_ts - last_refresh > _PERMISSIONS_REFRESH_INTERVAL:
+                try:
+                    from .utils.permissions import PermissionChecker
+                    checker = PermissionChecker(request)
+                    perms = checker.get_user_permissions()
+                    if checker._permissions_cache is not None:
+                        request.session["permissions"] = perms
+                except Exception as e:
+                    logging.debug(f"Permission refresh skipped: {e}")
+                request.session["_permissions_refreshed_at"] = now_ts
+
     response = await call_next(request)
 
     if "session" not in request.scope:
@@ -124,18 +167,12 @@ async def update_last_seen(request: Request, call_next):
 
     try:
         # Skip auto-logout checks for authentication/setup endpoints
-        skip_paths = ["/login", "/set-password", "/setup", "/logout", "/static"]
+        skip_paths = ["/login", "/setup", "/logout", "/static"]
         if any(request.url.path.startswith(p) for p in skip_paths):
             return response
 
         # Auto-logout check
-        setting = query("SELECT value FROM settings WHERE key = 'auto_logout_minutes'").mappings().first()
-        minutes = None
-        if setting:
-            try:
-                minutes = int(setting["value"])
-            except Exception:
-                minutes = None
+        minutes = _get_auto_logout_minutes()
 
         if minutes and minutes > 0:
             user = query("SELECT last_seen FROM users WHERE id = :id", {"id": user_id}).mappings().first()

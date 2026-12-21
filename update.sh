@@ -225,9 +225,11 @@ update_code() {
     git config --local merge.defaultToUpstream true
     
     # Try to merge with strategy favoring upstream changes
-    if ! git merge -X theirs -X patience -m "After update on ${TIMESTAMP}" "origin/$BRANCH"; then
-        MERGE_EXIT=$?
-        
+    # `|| MERGE_EXIT=$?` keeps the script alive under `set -e` while still
+    # capturing the real git exit status (128 = conflict/error path below).
+    MERGE_EXIT=0
+    git merge -X theirs -X patience -m "After update on ${TIMESTAMP}" "origin/$BRANCH" || MERGE_EXIT=$?
+    if [ $MERGE_EXIT -ne 0 ]; then
         if [ $MERGE_EXIT -eq 128 ]; then
             log_error "Merge conflict detected!"
             log_error "You may have added files that conflict with the update"

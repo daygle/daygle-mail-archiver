@@ -211,6 +211,14 @@ def test_gmail_empty_history_does_not_full_sync(fake_get):
     # No list_messages call was made (no URL matched beyond /history)
 
 
+def test_gmail_full_sync_empty_inbox_terminates(fake_get):
+    """An empty inbox has no "messages" key and must stop after one request."""
+    client = GmailClient("token")
+    # Only one scripted response: a second list_messages call would fail.
+    fake_get.on("/messages", _Resp({}))
+    assert client.fetch_new_emails(None) == []
+
+
 def test_gmail_stale_history_falls_back_to_full_sync(fake_get):
     """A stale history id (404) must fall back to a full sync."""
     client = GmailClient("token")

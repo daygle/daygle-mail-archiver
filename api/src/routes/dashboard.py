@@ -16,6 +16,19 @@ router = APIRouter()
 def require_login(request: Request):
     return "user_id" in getattr(request, 'session', {})
 
+
+def _require_api_permission(request: Request, permission: str):
+    """Return a JSON error response when login or permission check fails."""
+    if not require_login(request):
+        return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    try:
+        allowed = PermissionChecker(request).has_permission(permission)
+    except Exception:
+        allowed = False
+    if not allowed:
+        return JSONResponse({"error": "Insufficient permissions"}, status_code=403)
+    return None
+
 class WidgetPreference(BaseModel):
     widget_id: str
     x: int
@@ -43,14 +56,15 @@ def _normalize_dashboard_layout(layout: DashboardLayout) -> List[WidgetPreferenc
     seen = set()
     normalized = []
     for widget in layout.widgets:
-        if not widget.widget_id or not widget.widget_id.strip():
+        # Truncate before deduplicating so two ids that differ only past the
+        # column limit cannot both pass the check and collide on insert.
+        widget_id = (widget.widget_id or "").strip()[:100]
+        if not widget_id or widget_id in seen:
             continue
-        if widget.widget_id in seen:
-            continue
-        seen.add(widget.widget_id)
+        seen.add(widget_id)
         normalized.append(
             WidgetPreference(
-                widget_id=widget.widget_id[:100],
+                widget_id=widget_id,
                 x=max(0, min(MAX_COORD, widget.x)),
                 y=max(0, min(MAX_COORD, widget.y)),
                 w=max(1, min(MAX_COORD, widget.w)),
@@ -94,8 +108,9 @@ def dashboard(request: Request, _=require_permission(PERMISSIONS["view_dashboard
 @router.get("/api/dashboard/stats")
 def dashboard_stats(request: Request):
     """Get all dashboard statistics in one call"""
-    if not require_login(request):
-        return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    denied = _require_api_permission(request, PERMISSIONS["view_dashboard"])
+    if denied:
+        return denied
 
     try:
         # Total emails
@@ -137,8 +152,9 @@ def dashboard_stats(request: Request):
 @router.get("/api/dashboard/preferences")
 def get_dashboard_preferences(request: Request):
     """Get user's dashboard widget preferences"""
-    if not require_login(request):
-        return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    denied = _require_api_permission(request, PERMISSIONS["view_dashboard"])
+    if denied:
+        return denied
 
     user_id = getattr(request, 'session', {}).get("user_id")
     
@@ -174,6 +190,8 @@ async def save_dashboard_preferences(request: Request, widgets: str = Form(...))
     _ = request_gettext(request)
     if not require_login(request):
         return RedirectResponse("/login", status_code=303)
+    if not PermissionChecker(request).has_permission(PERMISSIONS["view_dashboard"]):
+        return JSONResponse({"error": "Insufficient permissions"}, status_code=403)
 
     user_id = getattr(request, 'session', {}).get("user_id")
 
@@ -224,8 +242,9 @@ async def save_dashboard_preferences(request: Request, widgets: str = Form(...))
 @router.get("/api/dashboard/system-status")
 def system_status(request: Request):
     """Get system status information"""
-    if not require_login(request):
-        return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    denied = _require_api_permission(request, PERMISSIONS["view_dashboard"])
+    if denied:
+        return denied
 
     try:
         # Get database connection status
@@ -267,8 +286,9 @@ def system_status(request: Request):
 @router.get("/api/dashboard/check-updates")
 def check_updates(request: Request, force: bool = False):
     """Update checks have been removed from the web UI and are no longer supported by this endpoint."""
-    if not require_login(request):
-        return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    denied = _require_api_permission(request, PERMISSIONS["view_dashboard"])
+    if denied:
+        return denied
 
     # Only administrators could previously access this; keep same restriction
     checker = PermissionChecker(request)
@@ -294,8 +314,9 @@ def system_updates(request: Request):
 @router.get("/api/dashboard/clamav-stats")
 def clamav_stats(request: Request):
     """Get ClamAV virus scanning statistics"""
-    if not require_login(request):
-        return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    denied = _require_api_permission(request, PERMISSIONS["view_dashboard"])
+    if denied:
+        return denied
     
     try:
         # Get counts of emails by virus scan status
@@ -368,8 +389,9 @@ def _daily_email_series(days: int) -> list:
 @router.get("/api/dashboard/emails-last-7d")
 def get_emails_last_7d(request: Request):
     """Get count of emails from the last 7 days plus the daily series"""
-    if not require_login(request):
-        return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    denied = _require_api_permission(request, PERMISSIONS["view_dashboard"])
+    if denied:
+        return denied
 
     try:
         result = query("""
@@ -389,8 +411,9 @@ def get_emails_last_7d(request: Request):
 @router.get("/api/dashboard/emails-last-30d")
 def get_emails_last_30d(request: Request):
     """Get count of emails from the last 30 days plus the daily series"""
-    if not require_login(request):
-        return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    denied = _require_api_permission(request, PERMISSIONS["view_dashboard"])
+    if denied:
+        return denied
 
     try:
         result = query("""
@@ -410,8 +433,9 @@ def get_emails_last_30d(request: Request):
 @router.get("/api/dashboard/storage-used")
 def get_storage_used(request: Request):
     """Get total storage used by emails"""
-    if not require_login(request):
-        return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    denied = _require_api_permission(request, PERMISSIONS["view_dashboard"])
+    if denied:
+        return denied
 
     try:
         # Execute query and immediately consume the result within transaction
@@ -440,58 +464,39 @@ def get_storage_used(request: Request):
 @router.get("/api/dashboard/system-uptime")
 def get_system_uptime(request: Request):
     """Get system uptime"""
-    if not require_login(request):
-        return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    denied = _require_api_permission(request, PERMISSIONS["view_dashboard"])
+    if denied:
+        return denied
 
     try:
+        import os
         import subprocess
+        import time as _time
 
-        # Try to get Docker container uptime first
+        def _format_seconds(seconds: int) -> str:
+            days = seconds // 86400
+            hours = (seconds % 86400) // 3600
+            minutes = (seconds % 3600) // 60
+            parts = []
+            if days > 0:
+                parts.append(f"{days} day{'s' if days != 1 else ''}")
+            if hours > 0:
+                parts.append(f"{hours} hour{'s' if hours != 1 else ''}")
+            if minutes > 0 and days == 0:
+                parts.append(f"{minutes} minute{'s' if minutes != 1 else ''}")
+            return ", ".join(parts) if parts else "< 1 minute"
+
+        # Prefer /proc/1's mtime (container init start) over spawning `stat`
+        # and `date` subprocesses on every dashboard poll.
         uptime_str = "Unknown"
         try:
-            # Method 1: Get container start time from stat command
-            result = subprocess.run(['stat', '-c', '%Y', '/proc/1'], capture_output=True, text=True, timeout=5)
-            if result.returncode == 0:
-                start_time = int(result.stdout.strip())
-                current_time = int(subprocess.run(['date', '+%s'], capture_output=True, text=True, timeout=5).stdout.strip())
-                seconds = current_time - start_time
-                
-                # Format uptime
-                days = seconds // 86400
-                hours = (seconds % 86400) // 3600
-                minutes = (seconds % 3600) // 60
-
-                uptime_parts = []
-                if days > 0:
-                    uptime_parts.append(f"{days} day{'s' if days != 1 else ''}")
-                if hours > 0:
-                    uptime_parts.append(f"{hours} hour{'s' if hours != 1 else ''}")
-                if minutes > 0 and days == 0:
-                    uptime_parts.append(f"{minutes} minute{'s' if minutes != 1 else ''}")
-
-                uptime_str = ", ".join(uptime_parts) if uptime_parts else "< 1 minute"
-        except (FileNotFoundError, subprocess.TimeoutExpired, subprocess.SubprocessError, ValueError):
+            start_time = os.stat('/proc/1').st_mtime
+            uptime_str = _format_seconds(max(0, int(_time.time() - start_time)))
+        except (OSError, ValueError):
             try:
-                # Method 2: Fallback to ps command
                 result = subprocess.run(['ps', '-o', 'etimes', '-p', '1', '--no-headers'], capture_output=True, text=True, timeout=5)
-                if result.returncode == 0:
-                    etimes = result.stdout.strip()
-                    if etimes.isdigit():
-                        seconds = int(etimes)
-                        # Format uptime
-                        days = seconds // 86400
-                        hours = (seconds % 86400) // 3600
-                        minutes = (seconds % 3600) // 60
-
-                        uptime_parts = []
-                        if days > 0:
-                            uptime_parts.append(f"{days} day{'s' if days != 1 else ''}")
-                        if hours > 0:
-                            uptime_parts.append(f"{hours} hour{'s' if hours != 1 else ''}")
-                        if minutes > 0 and days == 0:
-                            uptime_parts.append(f"{minutes} minute{'s' if minutes != 1 else ''}")
-
-                        uptime_str = ", ".join(uptime_parts) if uptime_parts else "< 1 minute"
+                if result.returncode == 0 and result.stdout.strip().isdigit():
+                    uptime_str = _format_seconds(int(result.stdout.strip()))
             except (FileNotFoundError, subprocess.TimeoutExpired, subprocess.SubprocessError, ValueError):
                 pass
 
@@ -522,8 +527,9 @@ def get_system_uptime(request: Request):
 @router.get("/api/dashboard/widget-settings")
 def get_widget_settings(request: Request):
     """Get user's widget settings (e.g., days range for charts)"""
-    if not require_login(request):
-        return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    denied = _require_api_permission(request, PERMISSIONS["view_dashboard"])
+    if denied:
+        return denied
 
     user_id = getattr(request, 'session', {}).get("user_id")
     
@@ -556,11 +562,19 @@ async def save_widget_settings(request: Request):
     """Save user's widget settings"""
     if not require_login(request):
         return RedirectResponse("/login", status_code=303)
+    if not PermissionChecker(request).has_permission(PERMISSIONS["view_dashboard"]):
+        return JSONResponse({"error": "Insufficient permissions"}, status_code=403)
 
     user_id = getattr(request, 'session', {}).get("user_id")
-    
+
     try:
         data = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON payload"}, status_code=400)
+    if not isinstance(data, dict) or not isinstance(data.get("settings", {}), dict):
+        return JSONResponse({"error": "Invalid settings payload"}, status_code=400)
+
+    try:
         settings = data.get("settings", {})
         
         # Use PostgreSQL's JSON type to store settings

@@ -71,11 +71,10 @@ def _decrypt_quarantine_raw(raw, fernet) -> tuple:
     """Decrypt quarantine raw bytes when they are actually encrypted.
 
     Returns ``(data, status)`` where status is one of:
-      - ``'plain'``     data was never encrypted (no key configured, or the blob
-                        is not a Fernet token)
+      - ``'plain'``     data was never encrypted (it is not a Fernet token)
       - ``'decrypted'`` data was successfully decrypted
       - ``'failed'``    blob looks encrypted but could not be decrypted
-                        (missing/rotated CLAMAV_QUARANTINE_KEY); ``data`` is the
+                        (missing or wrong CLAMAV_QUARANTINE_KEY); ``data`` is the
                         original encrypted blob and must NOT be treated as raw
     """
     if raw is None:
@@ -89,10 +88,10 @@ def _decrypt_quarantine_raw(raw, fernet) -> tuple:
             raw = bytes(raw)
         except Exception:
             return raw, 'plain'
-    if fernet is None:
-        return raw, 'plain'
     if not _looks_like_fernet_token(raw):
         return raw, 'plain'
+    if fernet is None:
+        return raw, 'failed'
     try:
         return fernet.decrypt(raw), 'decrypted'
     except Exception:
@@ -440,16 +439,16 @@ def list_quarantine(
     _tz, _date_format, _time_format = get_display_prefs(user_id)
 
     # Pagination: determine page_size from user or global settings
-    page_size = 50
+    page_size = None
     if user_id:
         try:
             u = query("SELECT page_size FROM users WHERE id = :id", {"id": user_id}).mappings().first()
             if u and u.get('page_size'):
                 page_size = int(u.get('page_size'))
         except Exception:
-            pass
+            page_size = None
 
-    if not user_id or not page_size:
+    if not page_size:
         try:
             global_result = query("SELECT value FROM settings WHERE key = 'page_size'").mappings().first()
             if global_result and global_result.get('value'):
@@ -489,21 +488,28 @@ def list_quarantine(
         where_clauses.append("subject ILIKE :subject")
         params['subject'] = f'%{subject}%'
 
-    if date_from:
-        where_clauses.append("COALESCE(date_parsed, quarantined_at) >= :date_from_utc")
-        params['date_from_utc'] = user_date_to_utc_range_start(date_from, user_id)
+    def _apply_date_filter(value, column_sql, param_name, converter):
+        """Add a date filter only when the submitted value is a valid date."""
+        if not value:
+            return False
+        try:
+            params[param_name] = converter(value, user_id)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        where_clauses.append(column_sql)
+        return True
 
-    if date_to:
-        where_clauses.append("COALESCE(date_parsed, quarantined_at) < :date_to_utc")
-        params['date_to_utc'] = user_date_to_utc_range_end(date_to, user_id)
+    if not _apply_date_filter(date_from, "COALESCE(date_parsed, quarantined_at) >= :date_from_utc", 'date_from_utc', user_date_to_utc_range_start):
+        date_from = None
 
-    if quarantined_from:
-        where_clauses.append("quarantined_at >= :quarantined_from_utc")
-        params['quarantined_from_utc'] = user_date_to_utc_range_start(quarantined_from, user_id)
+    if not _apply_date_filter(date_to, "COALESCE(date_parsed, quarantined_at) < :date_to_utc", 'date_to_utc', user_date_to_utc_range_end):
+        date_to = None
 
-    if quarantined_to:
-        where_clauses.append("quarantined_at < :quarantined_to_utc")
-        params['quarantined_to_utc'] = user_date_to_utc_range_end(quarantined_to, user_id)
+    if not _apply_date_filter(quarantined_from, "quarantined_at >= :quarantined_from_utc", 'quarantined_from_utc', user_date_to_utc_range_start):
+        quarantined_from = None
+
+    if not _apply_date_filter(quarantined_to, "quarantined_at < :quarantined_to_utc", 'quarantined_to_utc', user_date_to_utc_range_end):
+        quarantined_to = None
 
     where_sql = " AND ".join(where_clauses) if where_clauses else ""
     if where_sql:
@@ -525,6 +531,10 @@ def list_quarantine(
         params
     ).mappings().first()
     total = int(total_row['total'] or 0) if total_row else 0
+    total_pages = (total + page_size - 1) // page_size if page_size else 1
+    if total_pages and page > total_pages:
+        page = total_pages
+        offset = (page - 1) * page_size
 
     rows = query(
         f'''
@@ -541,8 +551,6 @@ def list_quarantine(
         ''',
         {**params, 'limit': page_size, 'offset': offset}
     ).mappings().all()
-
-    total_pages = (total + page_size - 1) // page_size if page_size else 1
 
     # Quarantine-wide counters for the page header stat cards. One lightweight
     # aggregate query; wrapped in a try/except so a stats failure can never
@@ -736,6 +744,7 @@ def view_quarantine(request: Request, qid: int):
     f = _get_quarantine_fernet()
     preview = None
     integrity = 'unknown'
+    integrity_reason = None
     current_sig = None
     headers = {}
     body = {}
@@ -754,27 +763,31 @@ def view_quarantine(request: Request, qid: int):
                 except Exception:
                     pass
 
-            # Decompress using the stored flag
-            if data is not None:
+            if not decryption_successful:
+                # Never render or parse ciphertext as if it were the email.
+                integrity = 'encrypted'
+                integrity_reason = 'Could not decrypt file to verify integrity'
+                preview = '[Encrypted content could not be decrypted]'
+            else:
+                # Decompress using the stored flag
+                if data is not None:
+                    try:
+                        data = decompress(data, bool(item.get('compressed')))
+                    except Exception:
+                        pass
+
+                preview = data[:10000].decode(errors='replace') if isinstance(data, (bytes, bytearray)) else str(data)
+
+                # Parse email
                 try:
-                    data = decompress(data, bool(item.get('compressed')))
-                except Exception:
-                    pass
+                    from ..utils.email_parser import parse_email
+                    parsed = parse_email(data)
+                    headers = parsed.get('headers', {})
+                    body = parsed.get('body', {})
+                except Exception as parse_e:
+                    log('warning', 'Quarantine', f'Failed to parse email content for quarantine item {qid}: {parse_e}')
 
-            preview = data[:10000].decode(errors='replace') if isinstance(data, (bytes, bytearray)) else str(data)
-
-            # Parse email
-            try:
-                from ..utils.email_parser import parse_email
-                parsed = parse_email(data)
-                headers = parsed.get('headers', {})
-                body = parsed.get('body', {})
-            except Exception as parse_e:
-                log('warning', 'Quarantine', f'Failed to parse email content for quarantine item {qid}: {parse_e}')
-
-            # Integrity check
-            integrity_reason = None
-            if decryption_successful:
+                # Integrity check
                 try:
                     current_sig = compute_signature(data)
                     stored_sig = item.get('signature')
@@ -793,9 +806,6 @@ def view_quarantine(request: Request, qid: int):
                 except Exception as e:
                     integrity = 'unknown'
                     integrity_reason = f'Could not read attachment file from storage: {str(e)}'
-            else:
-                integrity = 'encrypted'
-                integrity_reason = 'Could not decrypt file to verify integrity'
 
         except Exception as e:
             log('error', 'Quarantine', f'Failed to process quarantined email {qid}: {e}')
@@ -932,6 +942,9 @@ def delete_quarantine(request: Request, qid: int, mode: str = Form("db")):
 
         return RedirectResponse('/quarantine', status_code=303)
 
+    request.session['flash'] = "Invalid delete mode selected."
+    return RedirectResponse('/quarantine', status_code=303)
+
 @router.post("/quarantine/restore")
 def perform_bulk_restore(request: Request, ids: List[int] = Form(...)):
     # Require login
@@ -1023,6 +1036,9 @@ def perform_bulk_delete(
         log('error', 'Quarantine', f"Failed to verify permissions: {e}")
         return RedirectResponse('/dashboard', status_code=303)
 
+    if not ids:
+        request.session['flash'] = "No quarantined emails selected."
+        return RedirectResponse("/quarantine", status_code=303)
     if not isinstance(ids, list):
         ids = [ids]
 

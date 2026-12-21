@@ -129,18 +129,19 @@ class GmailClient:
                 return email_ids
             # stale/expired history id -> fall through to a full sync below
 
-        # Full sync - get all emails
+        # Full sync - get all emails. An empty inbox response has no
+        # "messages" key, so always advance/stop on nextPageToken instead of
+        # looping forever on the same request.
         page_token = None
         while True:
             result = self.list_messages(page_token=page_token)
-            if "messages" in result:
-                for msg in result["messages"]:
-                    email_ids.append(msg["id"])
-                
-                page_token = result.get("nextPageToken")
-                if not page_token:
-                    break
-        
+            for msg in result.get("messages") or []:
+                email_ids.append(msg["id"])
+
+            page_token = result.get("nextPageToken")
+            if not page_token:
+                break
+
         return email_ids
     
     def delete_message(self, email_id: str) -> bool:

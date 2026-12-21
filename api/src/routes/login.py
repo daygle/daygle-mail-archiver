@@ -9,6 +9,7 @@ from ..utils.db import query, execute
 from ..utils.logger import log
 from ..utils.templates import templates
 from ..utils.email import send_email
+from ..utils.config import get_config
 
 router = APIRouter()
 
@@ -422,7 +423,10 @@ def forgot_password_submit(request: Request, email: str = Form(...), language: s
                 WHERE id = :id
             """, {"t": token, "id": user["id"]})
 
-            base = str(request.base_url).rstrip('/')
+            # Prefer PUBLIC_BASE_URL (same as OAuth redirects) so reset links
+            # are not built from an internal proxy host or request header.
+            public_base = (get_config("PUBLIC_BASE_URL") or "").rstrip("/")
+            base = public_base or str(request.base_url).rstrip("/")
             reset_link = f"{base}/reset-password?token={token}"
             subject = "Reset your Daygle password"
             body = (

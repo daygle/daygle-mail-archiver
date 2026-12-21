@@ -15,6 +15,8 @@ from ..utils.timezone import invalidate_display_prefs
 ALLOWED_THEMES = ("system", "light", "dark")
 ALLOWED_RETENTION_UNITS = ("days", "months", "years")
 ALLOWED_CLAMAV_ACTIONS = ("quarantine", "reject", "log_only")
+ALLOWED_DATE_FORMATS = ("%d/%m/%Y", "%Y-%m-%d", "%m/%d/%Y", "%d %b %Y", "%B %d, %Y")
+ALLOWED_TIME_FORMATS = ("%H:%M", "%H:%M:%S", "%I:%M %p", "%I:%M:%S %p")
 _KNOWN_TIMEZONES = frozenset(pytz.all_timezones)
 
 
@@ -97,6 +99,13 @@ def validate_global_settings(values: dict, current_timezone: Optional[str] = Non
     timezone = values.get("timezone", "UTC")
     if timezone != current_timezone and timezone not in _KNOWN_TIMEZONES:
         return _("Unknown timezone: {0}").format(timezone)
+
+    # Only allow known display formats; arbitrary strftime strings can break
+    # date rendering or produce confusing output for every user.
+    if values.get("date_format", ALLOWED_DATE_FORMATS[0]) not in ALLOWED_DATE_FORMATS:
+        return "Invalid date format selected."
+    if values.get("time_format", ALLOWED_TIME_FORMATS[0]) not in ALLOWED_TIME_FORMATS:
+        return "Invalid time format selected."
 
     return None
 
@@ -192,6 +201,8 @@ def save_settings(
             "smtp_port": smtp_port,
             "clamav_failure_grace_seconds": clamav_failure_grace_seconds,
             "timezone": timezone,
+            "date_format": date_format,
+            "time_format": time_format,
         }
         validation_error = validate_global_settings(
             validation_values,

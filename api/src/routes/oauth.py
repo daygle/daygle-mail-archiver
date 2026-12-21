@@ -8,8 +8,9 @@ from datetime import datetime, timezone, timedelta
 
 from ..utils.db import query, execute
 from ..utils.logger import log
-from ..utils.crypto import encrypt_password
+from ..utils.crypto import encrypt_password, decrypt_oauth_secret
 from ..utils.config import get_config
+from ..utils.permissions import PermissionChecker, PERMISSIONS
 
 router = APIRouter()
 
@@ -22,6 +23,14 @@ O365_SCOPE = "https://graph.microsoft.com/Mail.ReadWrite offline_access"
 
 def require_login(request: Request):
     return "user_id" in request.session
+
+
+def _has_manage_fetch_accounts(request: Request) -> bool:
+    """Only users who may manage fetch accounts may run OAuth flows."""
+    try:
+        return PermissionChecker(request).has_permission(PERMISSIONS["manage_fetch_accounts"])
+    except Exception:
+        return False
 
 
 def _build_redirect_uri(request: Request, provider: str, account_id: int) -> str:
@@ -56,6 +65,9 @@ def gmail_oauth_start(request: Request, account_id: int):
     """Initiate Gmail OAuth flow"""
     if not require_login(request):
         return RedirectResponse("/login", status_code=303)
+    if not _has_manage_fetch_accounts(request):
+        log("warning", "OAuth", f"Unauthorized OAuth access attempt by user_id={request.session.get('user_id')}")
+        return RedirectResponse("/dashboard", status_code=303)
     
     # Get account details
     account = query(
@@ -92,6 +104,9 @@ def gmail_oauth_callback(request: Request, account_id: int, code: str = None, er
     """Handle Gmail OAuth callback"""
     if not require_login(request):
         return RedirectResponse("/login", status_code=303)
+    if not _has_manage_fetch_accounts(request):
+        log("warning", "OAuth", f"Unauthorized OAuth callback attempt by user_id={request.session.get('user_id')}")
+        return RedirectResponse("/dashboard", status_code=303)
     
     # Verify state first (and always clear it) so forged callbacks and provider
     # error responses cannot bypass CSRF protection.
@@ -124,7 +139,7 @@ def gmail_oauth_callback(request: Request, account_id: int, code: str = None, er
     data = {
         "code": code,
         "client_id": account["oauth_client_id"],
-        "client_secret": account["oauth_client_secret"],
+        "client_secret": decrypt_oauth_secret(account["oauth_client_secret"]),
         "redirect_uri": str(redirect_uri),
         "grant_type": "authorization_code"
     }
@@ -189,6 +204,9 @@ def o365_oauth_start(request: Request, account_id: int):
     """Initiate Office 365 OAuth flow"""
     if not require_login(request):
         return RedirectResponse("/login", status_code=303)
+    if not _has_manage_fetch_accounts(request):
+        log("warning", "OAuth", f"Unauthorized OAuth access attempt by user_id={request.session.get('user_id')}")
+        return RedirectResponse("/dashboard", status_code=303)
     
     # Get account details
     account = query(
@@ -224,6 +242,9 @@ def o365_oauth_callback(request: Request, account_id: int, code: str = None, err
     """Handle Office 365 OAuth callback"""
     if not require_login(request):
         return RedirectResponse("/login", status_code=303)
+    if not _has_manage_fetch_accounts(request):
+        log("warning", "OAuth", f"Unauthorized OAuth callback attempt by user_id={request.session.get('user_id')}")
+        return RedirectResponse("/dashboard", status_code=303)
     
     # Verify state first (and always clear it) so forged callbacks and provider
     # error responses cannot bypass CSRF protection.
@@ -256,7 +277,7 @@ def o365_oauth_callback(request: Request, account_id: int, code: str = None, err
     data = {
         "code": code,
         "client_id": account["oauth_client_id"],
-        "client_secret": account["oauth_client_secret"],
+        "client_secret": decrypt_oauth_secret(account["oauth_client_secret"]),
         "redirect_uri": str(redirect_uri),
         "grant_type": "authorization_code",
         "scope": O365_SCOPE

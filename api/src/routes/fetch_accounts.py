@@ -123,42 +123,50 @@ def list_accounts(request: Request, _=require_permission(PERMISSIONS["view_fetch
     if not require_login(request):
         return RedirectResponse("/login", status_code=303)
 
-    # Get page_size from user settings, fallback to global settings
+    # Get page_size from user settings, fallback to global settings.
     user_id = request.session.get("user_id")
-    page_size = 50  # Default
-    
+    page_size = None
+
     if user_id:
         user_result = query("SELECT page_size FROM users WHERE id = :id", {"id": user_id}).mappings().first()
-        if user_result and user_result["page_size"]:
-            page_size = user_result["page_size"]
-    
-    if not user_id or not page_size:
-        global_result = query("SELECT value FROM settings WHERE key = 'page_size'").mappings().first()
-        if global_result:
-            page_size = int(global_result["value"])
-    
-    page_size = min(max(10, page_size), 500)  # Ensure between 10-500
-    page = max(1, page)
-    offset = (page - 1) * page_size
+        if user_result and user_result.get("page_size"):
+            try:
+                page_size = int(user_result["page_size"])
+            except (TypeError, ValueError):
+                page_size = None
 
-    # Get total count
+    if not page_size:
+        global_result = query("SELECT value FROM settings WHERE key = 'page_size'").mappings().first()
+        if global_result and global_result.get("value"):
+            try:
+                page_size = int(global_result["value"])
+            except (TypeError, ValueError):
+                page_size = None
+
+    page_size = min(max(10, int(page_size or 50)), 500)  # Ensure between 10-500
+    page = max(1, page)
+
+    # Get total count and clamp out-of-range pages to the last page.
     total_result = query("SELECT COUNT(*) as total FROM fetch_accounts").mappings().first()
-    total = total_result["total"] if total_result else 0
+    total = int(total_result["total"] or 0) if total_result else 0
     total_pages = (total + page_size - 1) // page_size
+    if total_pages and page > total_pages:
+        page = total_pages
+    offset = (page - 1) * page_size
 
     # Get paginated accounts with email counts
     accounts_raw = query(
         """
         SELECT fa.id, fa.name, fa.account_type, fa.host, fa.port, fa.username, fa.use_ssl, fa.require_starttls,
                fa.poll_interval_seconds, fa.delete_after_processing, fa.expunge_deleted, fa.enabled,
-               fa.oauth_client_id, fa.oauth_client_secret,
+               fa.oauth_client_id,
                fa.last_heartbeat, fa.last_success, fa.last_error,
                COUNT(e.id) as email_count
         FROM fetch_accounts fa
         LEFT JOIN emails e ON e.source = fa.name
         GROUP BY fa.id, fa.name, fa.account_type, fa.host, fa.port, fa.username, fa.use_ssl, fa.require_starttls,
                  fa.poll_interval_seconds, fa.delete_after_processing, fa.expunge_deleted, fa.enabled,
-                 fa.oauth_client_id, fa.oauth_client_secret,
+                 fa.oauth_client_id,
                  fa.last_heartbeat, fa.last_success, fa.last_error
         ORDER BY fa.id
         LIMIT :limit OFFSET :offset
@@ -276,7 +284,7 @@ def create_account(
                 "expunge_deleted": expunge_deleted,
                 "enabled": enabled,
                 "oauth_client_id": oauth_client_id or None,
-                "oauth_client_secret": oauth_client_secret or None,
+                "oauth_client_secret": encrypt_password(oauth_client_secret) if oauth_client_secret else None,
             },
         )
 
@@ -386,7 +394,7 @@ def update_account(
             "oauth_client_id": oauth_client_id or None,
         }
         if oauth_client_secret.strip():
-            params["oauth_client_secret"] = oauth_client_secret
+            params["oauth_client_secret"] = encrypt_password(oauth_client_secret)
 
         old_name = current.get('name') if current else None
 

@@ -138,6 +138,12 @@ class ClamAVScanner:
         self._enabled = True
         self._settings_error = False
         self._action = 'quarantine'
+        # Safe defaults so a failed initial settings load cannot leave these
+        # attributes undefined for callers that read them directly.
+        self._quarantine_in_db = True
+        self._quarantine_retention_days = 90
+        self._quarantine_encrypt = False
+        self._quarantine_key = None
         self._failure_count = 0
         self._first_failure_time = None
         # Only alert on a *sustained* outage. Brief blips - most commonly clamd
@@ -174,14 +180,17 @@ class ClamAVScanner:
 
             # Load settings. A successful reload clears a previous transient
             # database/settings error so the worker can recover without restart.
-            self._enabled = str(settings_dict.get('clamav_enabled', 'true')).lower() == 'true'
-            self.host = settings_dict.get('clamav_host', self.host)
-            self.port = int(settings_dict.get('clamav_port', self.port))
-            self._action = settings_dict.get('clamav_action', 'quarantine')
+            self._enabled = str(settings_dict.get('clamav_enabled', 'true')).strip().lower() == 'true'
+            self.host = settings_dict.get('clamav_host') or self.host
+            try:
+                self.port = int(settings_dict.get('clamav_port', self.port))
+            except (TypeError, ValueError):
+                pass
+            self._action = settings_dict.get('clamav_action') or 'quarantine'
             self._settings_error = False
             if (self.host, self.port) != previous_endpoint:
                 self._scanner = None
-            self._quarantine_in_db = settings_dict.get('clamav_quarantine_in_db', 'true').lower() == 'true'
+            self._quarantine_in_db = str(settings_dict.get('clamav_quarantine_in_db', 'true')).strip().lower() == 'true'
             try:
                 self._quarantine_retention_days = int(settings_dict.get('clamav_quarantine_retention_days', '90'))
             except Exception:
@@ -426,7 +435,7 @@ class ClamAVScanner:
                 'warning',
                 'ClamAV Scan Error',
                 'An error occurred during virus scanning',
-                f'Error: {str(e)}. Email was allowed through without scanning.',
+                f'Error: {str(e)}. The email was not archived and will be retried.',
                 'clamav_error'
             )
             # Reset cached scanner on error to force reconnection next time

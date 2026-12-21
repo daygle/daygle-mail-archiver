@@ -1,4 +1,5 @@
 import logging
+from functools import lru_cache
 from pathlib import Path
 from babel.support import Translations
 
@@ -16,12 +17,9 @@ def request_gettext(request):
     return get_gettext(lang)
 
 
-def get_gettext(lang='en'):
-    """Return a gettext function for `lang`.
-
-    Loads compiled `.mo` files from the project's `api/locales` directory.
-    Falls back to a small hardcoded dictionary if loading fails.
-    """
+@lru_cache(maxsize=32)
+def _load_gettext(lang, cwd):
+    """Load and cache the gettext function for `lang` (keyed by cwd)."""
     # Try several likely locations for the `locales` directory so this works
     # both on the developer machine and inside the Docker container.
     candidates = []
@@ -31,7 +29,7 @@ def get_gettext(lang='en'):
     # repo-style: api/src/utils -> api/locales
     candidates.append(p.parents[2] / 'locales')
     # project root cwd/locales
-    candidates.append(Path.cwd() / 'locales')
+    candidates.append(Path(cwd) / 'locales')
     # fallback absolute /app/locales (Dockerfile copies to /app/locales)
     candidates.append(Path('/app/locales'))
 
@@ -63,3 +61,13 @@ def get_gettext(lang='en'):
     # fall back to returning the msgid as-is (identity function)
     logging.info(f"i18n: using identity function (no translation) for language: {lang}")
     return lambda x: x
+
+
+def get_gettext(lang='en'):
+    """Return a gettext function for `lang`.
+
+    Loads compiled `.mo` files from the project's `api/locales` directory.
+    Falls back to a small hardcoded dictionary if loading fails. Results are
+    cached per language so requests do not re-read `.mo` files from disk.
+    """
+    return _load_gettext(lang, str(Path.cwd()))

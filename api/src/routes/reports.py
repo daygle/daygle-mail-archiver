@@ -28,6 +28,17 @@ def _local_bucket_expr(column: str, unit: str) -> str:
 def require_login(request: Request):
     return "user_id" in request.session
 
+
+def _api_permission_denied(request: Request, permission: str):
+    """Return a 403 JSON response when the logged-in user lacks permission."""
+    try:
+        allowed = PermissionChecker(request).has_permission(permission)
+    except Exception:
+        allowed = False
+    if not allowed:
+        return JSONResponse({"error": "Insufficient permissions"}, status_code=403)
+    return None
+
 def get_user_date_format(request: Request, date_only: bool = False) -> str:
     """Get the user's preferred date format, falling back to global setting.
 
@@ -63,6 +74,9 @@ def email_volume_report(request: Request, start_date: str = None, end_date: str 
     """Get email volume report data"""
     if not require_login(request):
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    denied = _api_permission_denied(request, PERMISSIONS["view_reports"])
+    if denied:
+        return denied
 
     try:
         # Validate date parameters
@@ -161,6 +175,9 @@ def account_activity_report(request: Request, start_date: str = None, end_date: 
     """Get account activity report data"""
     if not require_login(request):
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    denied = _api_permission_denied(request, PERMISSIONS["view_reports"])
+    if denied:
+        return denied
 
     try:
         # Validate date parameters
@@ -364,6 +381,9 @@ def system_health_report(request: Request, start_date: str = None, end_date: str
     """Get system health report data"""
     if not require_login(request):
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    denied = _api_permission_denied(request, PERMISSIONS["view_reports"])
+    if denied:
+        return denied
 
     try:
         # Validate date parameters
@@ -502,6 +522,9 @@ def av_stats_report(request: Request, start_date: str = None, end_date: str = No
     """Get anti-virus statistics report data"""
     if not require_login(request):
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    denied = _api_permission_denied(request, PERMISSIONS["view_reports"])
+    if denied:
+        return denied
 
     try:
         # Validate date parameters
@@ -624,6 +647,9 @@ def storage_utilization_report(request: Request, start_date: str = None, end_dat
     """Get storage utilization report data"""
     if not require_login(request):
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    denied = _api_permission_denied(request, PERMISSIONS["view_reports"])
+    if denied:
+        return denied
 
     try:
         # Validate date parameters
@@ -802,6 +828,9 @@ def retention_policy_report(request: Request, start_date: str = None, end_date: 
     """Get retention policy effectiveness report data"""
     if not require_login(request):
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    denied = _api_permission_denied(request, PERMISSIONS["view_reports"])
+    if denied:
+        return denied
 
     try:
         # Validate date parameters
@@ -955,6 +984,9 @@ def system_performance_report(request: Request, start_date: str = None, end_date
     """Get system performance report data"""
     if not require_login(request):
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    denied = _api_permission_denied(request, PERMISSIONS["view_reports"])
+    if denied:
+        return denied
 
     try:
         # Validate date parameters
@@ -1230,6 +1262,9 @@ def data_quality_report(request: Request, account: str = None):
     """Get data quality report data"""
     if not require_login(request):
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    denied = _api_permission_denied(request, PERMISSIONS["view_reports"])
+    if denied:
+        return denied
 
     try:
         # Email completeness metrics

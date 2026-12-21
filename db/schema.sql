@@ -77,7 +77,7 @@ CREATE TABLE IF NOT EXISTS fetch_accounts (
 
     -- OAuth2 fields (for Gmail/O365)
     oauth_client_id TEXT,
-    oauth_client_secret TEXT,
+    oauth_client_secret TEXT, -- Encrypted at rest; legacy plaintext is still read
     oauth_refresh_token TEXT,
     oauth_access_token TEXT,
     oauth_token_expiry TIMESTAMPTZ,
@@ -507,9 +507,9 @@ INSERT INTO alert_triggers (trigger_key, name, description, alert_type, enabled)
     ('clamav_recovered', 'ClamAV Recovered', 'Alert when ClamAV service becomes available again after being unavailable', 'info', TRUE)
 ON CONFLICT (trigger_key) DO UPDATE SET
     name = EXCLUDED.name,
-    description = EXCLUDED.description,
-    alert_type = EXCLUDED.alert_type,
-    enabled = EXCLUDED.enabled;
+    description = EXCLUDED.description;
+-- NOTE: alert_type and enabled are intentionally NOT overwritten on conflict so
+-- re-applying the schema preserves administrator customisations.
 
 -- ----------------------------
 -- Default Permissions

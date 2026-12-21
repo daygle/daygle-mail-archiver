@@ -7,6 +7,8 @@ import urllib.parse
 import zipfile
 import mailbox
 from email import message_from_bytes
+from email.utils import parsedate_to_datetime
+from datetime import timezone
 from fastapi import APIRouter, Request, Form, UploadFile, File
 from fastapi.responses import RedirectResponse, StreamingResponse, HTMLResponse
 from imaplib import IMAP4, IMAP4_SSL
@@ -347,26 +349,28 @@ def list_emails(
     # Per-user column visibility (hidden columns are omitted at render time).
     hidden_cols = get_hidden_columns(user_id, "emails")
 
-    # Get page_size from user settings, fallback to global settings
-    page_size = 50  # Default
-    
+    # Get page_size from user settings, fallback to global settings.
+    # Start as None so a user row with no page_size still consults the global
+    # setting instead of silently sticking with the hardcoded default.
+    page_size = None
+
     if user_id:
         user_result = query("SELECT page_size FROM users WHERE id = :id", {"id": user_id}).mappings().first()
-        if user_result and user_result["page_size"]:
+        if user_result and user_result.get("page_size"):
             try:
                 page_size = int(user_result["page_size"])
             except (TypeError, ValueError):
-                page_size = 50
-    
-    if not user_id or not page_size:
+                page_size = None
+
+    if not page_size:
         global_result = query("SELECT value FROM settings WHERE key = 'page_size'").mappings().first()
-        if global_result:
+        if global_result and global_result.get("value"):
             try:
                 page_size = int(global_result["value"])
             except (TypeError, ValueError):
-                page_size = 50
+                page_size = None
 
-    page_size = min(max(10, page_size), 500)  # Ensure between 10-500
+    page_size = min(max(10, int(page_size or 50)), 500)  # Ensure between 10-500
     page = max(1, page)  # Guard against page <= 0 producing a negative OFFSET
     offset = (page - 1) * page_size
 
@@ -399,13 +403,20 @@ def list_emails(
         where.append("subject ILIKE :subject")
         params["subject"] = f"%{subject}%"
 
+    # Invalid date values are ignored rather than raising a 500.
     if date_from:
-        where.append("COALESCE(date_parsed, created_at) >= :date_from_utc")
-        params["date_from_utc"] = user_date_to_utc_range_start(date_from, user_id)
+        try:
+            params["date_from_utc"] = user_date_to_utc_range_start(date_from, user_id)
+            where.append("COALESCE(date_parsed, created_at) >= :date_from_utc")
+        except (TypeError, ValueError, OverflowError):
+            date_from = None
 
     if date_to:
-        where.append("COALESCE(date_parsed, created_at) < :date_to_utc")
-        params["date_to_utc"] = user_date_to_utc_range_end(date_to, user_id)
+        try:
+            params["date_to_utc"] = user_date_to_utc_range_end(date_to, user_id)
+            where.append("COALESCE(date_parsed, created_at) < :date_to_utc")
+        except (TypeError, ValueError, OverflowError):
+            date_to = None
 
     # Sanitise the filter value to prevent injection via the predefined allow-list
     if filter and filter in VALID_EMAIL_FILTERS:
@@ -433,6 +444,19 @@ def list_emails(
         # Secondary sort ensures stable ordering when primary column has ties
         order_sql = f"{sort_col} {sort_dir}, id {sort_dir}"
 
+    total_row = query(
+        f"SELECT COUNT(*) AS c FROM emails WHERE quarantined = FALSE {where_sql}",
+        params,
+    ).mappings().first()
+    total = int(total_row["c"] or 0) if total_row else 0
+
+    # Clamp out-of-range pages so users land on the last page instead of an
+    # empty result set.
+    total_pages = (total + page_size - 1) // page_size if page_size else 1
+    if total_pages and page > total_pages:
+        page = total_pages
+        offset = (page - 1) * page_size
+
     rows = query(
         f"""
         SELECT id, source, folder, uid, subject, sender, recipients, date, created_at,
@@ -449,11 +473,6 @@ def list_emails(
         """,
         {**params, "limit": page_size, "offset": offset},
     ).mappings().all()
-
-    total = query(
-        f"SELECT COUNT(*) AS c FROM emails WHERE quarantined = FALSE {where_sql}",
-        params,
-    ).mappings().first()["c"]
 
     # Archive-wide counters for the page header stat cards. One lightweight
     # aggregate query; wrapped in a try/except so a stats failure can never
@@ -607,6 +626,18 @@ def _insert_raw_email(raw: bytes, request: Request, source: str = "import", fold
         # Parse headers for metadata
         parsed = parse_email(raw)
 
+        # Parse the Date header once so imported emails sort/filter by date
+        # immediately instead of waiting for the startup backfill.
+        date_header = parsed["headers"].get("date", "") or ""
+        date_parsed = None
+        if date_header:
+            try:
+                date_parsed = parsedate_to_datetime(date_header)
+                if date_parsed is not None and date_parsed.tzinfo is None:
+                    date_parsed = date_parsed.replace(tzinfo=timezone.utc)
+            except (TypeError, ValueError, OverflowError):
+                date_parsed = None
+
         compressed_raw = gzip.compress(raw)
         try:
             sig = compute_signature(raw)
@@ -665,8 +696,8 @@ Folder: {folder}""",
             return int(row["next_uid"]) if row else -1
 
         insert_sql = """
-            INSERT INTO emails (source, folder, uid, subject, sender, recipients, date, raw_email, signature, compressed, virus_scanned, virus_detected, virus_name, scan_timestamp)
-            VALUES (:source, :folder, :uid, :subject, :sender, :recipients, :date, :raw_email, :signature, :compressed, :virus_scanned, :virus_detected, :virus_name, :scan_timestamp)
+            INSERT INTO emails (source, folder, uid, subject, sender, recipients, date, date_parsed, message_id, raw_email, signature, compressed, virus_scanned, virus_detected, virus_name, scan_timestamp)
+            VALUES (:source, :folder, :uid, :subject, :sender, :recipients, :date, :date_parsed, :message_id, :raw_email, :signature, :compressed, :virus_scanned, :virus_detected, :virus_name, :scan_timestamp)
         """
         inserted = False
         for _attempt in range(3):
@@ -682,6 +713,8 @@ Folder: {folder}""",
                         "sender": parsed["headers"].get("from", ""),
                         "recipients": parsed["headers"].get("to", ""),
                         "date": parsed["headers"].get("date", ""),
+                        "date_parsed": date_parsed,
+                        "message_id": parsed["headers"].get("message_id", "") or None,
                         "raw_email": compressed_raw,
                         "signature": sig,
                         "compressed": True,
@@ -1134,19 +1167,20 @@ def quarantine_single_email(request: Request, email_id: int):
     quarantined = _quarantine_emails([email_id], request.session.get("username", "unknown"))
     
     username = request.session.get("username", "unknown")
-    log("warning", "Emails", f"User '{username}' quarantined 1 email (ID: {email_id})", "")
-    
-    # Create alert for security monitoring
-    try:
-        create_alert(
-            'warning',
-            'Email Quarantined',
-            f'User {username} quarantined an email',
-            f'Email ID: {email_id}',
-            trigger_key='email_quarantined',
-        )
-    except Exception as e:
-        log("error", "Emails", f"Failed to create quarantine alert: {str(e)}", "")
+    if quarantined > 0:
+        log("warning", "Emails", f"User '{username}' quarantined 1 email (ID: {email_id})", "")
+
+        # Create alert for security monitoring
+        try:
+            create_alert(
+                'warning',
+                'Email Quarantined',
+                f'User {username} quarantined an email',
+                f'Email ID: {email_id}',
+                trigger_key='email_quarantined',
+            )
+        except Exception as e:
+            log("error", "Emails", f"Failed to create quarantine alert: {str(e)}", "")
     
     if quarantined > 0:
         flash(request, _("Email quarantined successfully."), 'success')
@@ -1235,19 +1269,20 @@ def perform_quarantine(
     quarantined = _quarantine_emails(ids, request.session.get("username", "unknown"))
     
     username = request.session.get("username", "unknown")
-    log("warning", "Emails", f"User '{username}' quarantined {quarantined} email(s) (IDs: {ids})", "")
-    
-    # Create alert for security monitoring
-    try:
-        create_alert(
-            'warning',
-            'Emails Quarantined',
-            f'User {username} quarantined {quarantined} email(s)',
-            f'Email IDs: {ids}',
-            trigger_key='email_quarantined',
-        )
-    except Exception as e:
-        log("error", "Emails", f"Failed to create quarantine alert: {str(e)}", "")
+    if quarantined > 0:
+        log("warning", "Emails", f"User '{username}' quarantined {quarantined} email(s) (IDs: {ids})", "")
+
+        # Create alert for security monitoring
+        try:
+            create_alert(
+                'warning',
+                'Emails Quarantined',
+                f'User {username} quarantined {quarantined} email(s)',
+                f'Email IDs: {ids}',
+                trigger_key='email_quarantined',
+            )
+        except Exception as e:
+            log("error", "Emails", f"Failed to create quarantine alert: {str(e)}", "")
     
     if quarantined > 0:
         flash(request, _("Quarantined {0} email(s).").format(quarantined), 'success')
@@ -1271,7 +1306,7 @@ def _quarantine_emails(ids: List[int], quarantined_by: str) -> int:
             email = query("""
                 SELECT id, source, folder, uid, subject, sender, recipients, date, date_parsed,
                        message_id, raw_email, signature, compressed, virus_name,
-                       virus_scanned, virus_detected, scan_timestamp
+                       virus_scanned, virus_detected, scan_timestamp, created_at
                 FROM emails
                 WHERE id = :id AND quarantined = FALSE
             """, {"id": email_id}).mappings().first()
@@ -1579,39 +1614,47 @@ def export_emails(request: Request, q: str = Form(None), account: str = Form(Non
                 pass
 
     spool = tempfile.SpooledTemporaryFile(max_size=64 * 1024 * 1024)
+    try:
+        if format == "mbox":
+            for r in iter_rows():
+                raw = decompress(r["raw_email"], r["compressed"]) if r["raw_email"] is not None else b""
+                try:
+                    # Only the Date header is needed for the mbox "From " line;
+                    # full parse_email would decode every attachment into memory.
+                    date_hdr = message_from_bytes(raw).get("Date") or "-"
+                except Exception:
+                    date_hdr = "-"
 
-    if format == "mbox":
-        for r in iter_rows():
-            raw = decompress(r["raw_email"], r["compressed"]) if r["raw_email"] is not None else b""
-            try:
-                # Only the Date header is needed for the mbox "From " line;
-                # full parse_email would decode every attachment into memory.
-                date_hdr = message_from_bytes(raw).get("Date") or "-"
-            except Exception:
-                date_hdr = "-"
-
-            from_line = f"From - {date_hdr}\n".encode("utf-8", errors="replace")
-            spool.write(from_line)
-            spool.write(raw)
-            if not raw.endswith(b"\n"):
+                from_line = f"From - {date_hdr}\n".encode("utf-8", errors="replace")
+                spool.write(from_line)
+                spool.write(raw)
+                if not raw.endswith(b"\n"):
+                    spool.write(b"\n")
                 spool.write(b"\n")
-            spool.write(b"\n")
 
-        log("info", "Export", f"User '{username}' exported emails as mbox", "")
+            log("info", "Export", f"User '{username}' exported emails as mbox", "")
+            return StreamingResponse(
+                stream_file(spool),
+                media_type="application/mbox",
+                headers={"Content-Disposition": 'attachment; filename="emails-export.mbox"'},
+            )
+
+        with zipfile.ZipFile(spool, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for r in iter_rows():
+                raw = decompress(r["raw_email"], r["compressed"]) if r["raw_email"] is not None else b""
+                zf.writestr(f"email-{r['id']}.eml", raw)
+
+        log("info", "Export", f"User '{username}' exported emails", "")
         return StreamingResponse(
             stream_file(spool),
-            media_type="application/mbox",
-            headers={"Content-Disposition": 'attachment; filename="emails-export.mbox"'},
+            media_type="application/zip",
+            headers={"Content-Disposition": 'attachment; filename="emails-export.zip"'},
         )
-
-    with zipfile.ZipFile(spool, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for r in iter_rows():
-            raw = decompress(r["raw_email"], r["compressed"]) if r["raw_email"] is not None else b""
-            zf.writestr(f"email-{r['id']}.eml", raw)
-
-    log("info", "Export", f"User '{username}' exported emails", "")
-    return StreamingResponse(
-        stream_file(spool),
-        media_type="application/zip",
-        headers={"Content-Disposition": 'attachment; filename="emails-export.zip"'},
-    )
+    except Exception:
+        # The StreamingResponse owns (and closes) the spool only once it is
+        # returned; release it here if building the export fails.
+        try:
+            spool.close()
+        except Exception:
+            pass
+        raise

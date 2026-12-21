@@ -68,6 +68,24 @@ def _req(user_id=None):
     return SimpleNamespace(session=session)
 
 
+def _grant_reports(monkeypatch):
+    """Grant report API permissions without a real database."""
+    monkeypatch.setattr(
+        reports_mod.PermissionChecker,
+        "_load_user_permissions",
+        lambda self: ["view_reports", "view_security_reports"],
+    )
+
+
+def _grant_dashboard(monkeypatch):
+    """Grant dashboard API permissions without a real database."""
+    monkeypatch.setattr(
+        dashboard_mod.PermissionChecker,
+        "_load_user_permissions",
+        lambda self: ["view_dashboard"],
+    )
+
+
 # ---------------------------------------------------------------------------
 # Auth enforcement on previously-open report endpoints
 # ---------------------------------------------------------------------------
@@ -102,6 +120,8 @@ def _av_rows():
 
 
 def test_av_stats_uses_log_derived_rejected_counts(monkeypatch):
+    _grant_reports(monkeypatch)
+
     def handler(sql, params):
         if "rejected due to virus" in sql:
             return FakeResult([{"rejected_date": date(2026, 1, 1), "c": 3}])
@@ -144,6 +164,7 @@ def test_av_stats_uses_log_derived_rejected_counts(monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_email_volume_buckets_in_user_timezone(monkeypatch):
+    _grant_reports(monkeypatch)
     captured = {}
 
     def handler(sql, params):
@@ -170,6 +191,8 @@ def test_email_volume_buckets_in_user_timezone(monkeypatch):
 
 
 def test_email_volume_labels_are_bucket_starts_not_converted_boundaries(monkeypatch):
+    _grant_reports(monkeypatch)
+
     def handler(sql, params):
         if "GROUP BY" in sql:
             return FakeResult([
@@ -201,6 +224,8 @@ def test_email_volume_labels_are_bucket_starts_not_converted_boundaries(monkeypa
 # ---------------------------------------------------------------------------
 
 def test_data_quality_duplicate_count(monkeypatch):
+    _grant_reports(monkeypatch)
+
     def handler(sql, params):
         if "potential_duplicates" in sql:
             return FakeResult([{"potential_duplicates": 3}])
@@ -423,6 +448,7 @@ def _series_fake_query(count_row, series_rows):
 
 
 def test_emails_last_7d_returns_zero_filled_series(monkeypatch):
+    _grant_dashboard(monkeypatch)
     today = dashboard_mod.datetime.now(dashboard_mod.timezone.utc).date()
     monkeypatch.setattr(
         dashboard_mod,
@@ -447,6 +473,7 @@ def test_emails_last_7d_returns_zero_filled_series(monkeypatch):
 
 
 def test_emails_last_30d_returns_zero_filled_series(monkeypatch):
+    _grant_dashboard(monkeypatch)
     today = dashboard_mod.datetime.now(dashboard_mod.timezone.utc).date()
     monkeypatch.setattr(
         dashboard_mod,
