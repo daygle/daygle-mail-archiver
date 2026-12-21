@@ -17,6 +17,8 @@ ALLOWED_RETENTION_UNITS = ("days", "months", "years")
 ALLOWED_CLAMAV_ACTIONS = ("quarantine", "reject", "log_only")
 ALLOWED_DATE_FORMATS = ("%d/%m/%Y", "%Y-%m-%d", "%m/%d/%Y", "%d %b %Y", "%B %d, %Y")
 ALLOWED_TIME_FORMATS = ("%H:%M", "%H:%M:%S", "%I:%M %p", "%I:%M:%S %p")
+DEFAULT_LOG_RETENTION_DAYS = 0
+MAX_LOG_RETENTION_DAYS = 36500
 _KNOWN_TIMEZONES = frozenset(pytz.all_timezones)
 
 
@@ -78,6 +80,15 @@ def validate_global_settings(values: dict, current_timezone: Optional[str] = Non
             return _("Quarantine retention must be at least 1 day.")
     except (TypeError, ValueError):
         return _("Quarantine retention must be a number of days.")
+
+    try:
+        log_retention_days = int(
+            values.get("log_retention_days", DEFAULT_LOG_RETENTION_DAYS)
+        )
+        if not 0 <= log_retention_days <= MAX_LOG_RETENTION_DAYS:
+            return _("Log retention must be between 0 and 36500 days (0 keeps logs forever).")
+    except (TypeError, ValueError):
+        return _("Log retention must be a number of days.")
 
     if values.get("clamav_action") not in ALLOWED_CLAMAV_ACTIONS:
         return _("Invalid virus action selected.")
@@ -156,6 +167,7 @@ def save_settings(
     retention_value: int = Form(1),
     retention_unit: str = Form("years"),
     retention_delete_from_mail_server: bool = Form(False),
+    log_retention_days: int = Form(DEFAULT_LOG_RETENTION_DAYS),
     clamav_enabled: bool = Form(False),
     clamav_host: str = Form("clamav"),
     clamav_port: int = Form(3310),
@@ -193,6 +205,7 @@ def save_settings(
             "page_size": page_size,
             "retention_value": retention_value,
             "retention_unit": retention_unit,
+            "log_retention_days": log_retention_days,
             "auto_logout_minutes": auto_logout_minutes,
             "clamav_port": clamav_port,
             "clamav_max_file_size": clamav_max_file_size,
@@ -238,6 +251,7 @@ def save_settings(
             ("retention_value", str(retention_value)),
             ("retention_unit", retention_unit),
             ("retention_delete_from_mail_server", str(retention_delete_from_mail_server).lower()),
+            ("log_retention_days", str(log_retention_days)),
             ("clamav_enabled", str(clamav_enabled).lower()),
             ("clamav_host", clamav_host),
             ("clamav_port", str(clamav_port)),

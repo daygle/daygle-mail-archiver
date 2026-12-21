@@ -164,6 +164,23 @@
                 </div>
             </div>
 
+            <!-- Log Retention Policy Card -->
+            <div class="card mb-4">
+                <div class="card-header">
+                    <div class="card-title">
+                        <i class="fas fa-file-lines"></i>
+                        <span>{{ gettext('Log Retention Policy') }}</span>
+                    </div>
+                </div>
+                <div class="card-body">
+                    <div class="form-group">
+                        <label for="log_retention_days" class="form-label">{{ gettext('Log Retention (days)') }}</label>
+                        <input id="log_retention_days" class="form-control" name="log_retention_days" type="number" min="0" max="36500" value="{{ settings.log_retention_days if settings.log_retention_days is defined and settings.log_retention_days is not none and settings.log_retention_days != '' else '0' }}">
+                        <small class="form-text text-secondary">{{ gettext('System logs older than this period are deleted automatically. Set to 0 to keep logs forever.') }}</small>
+                    </div>
+                </div>
+            </div>
+
             <!-- ClamAV Virus Scanning Card -->
             <div class="card mb-4">
                 <div class="card-header">

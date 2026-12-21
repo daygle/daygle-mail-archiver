@@ -255,6 +255,9 @@ INSERT INTO settings (key, value) VALUES ('clamav_status', 'unknown') ON CONFLIC
 -- User session settings
 INSERT INTO settings (key, value) VALUES ('auto_logout_minutes', '60') ON CONFLICT (key) DO NOTHING;
 
+-- Automatic system log cleanup (0 keeps logs forever; opt-in)
+INSERT INTO settings (key, value) VALUES ('log_retention_days', '0') ON CONFLICT (key) DO NOTHING;
+
 -- Quarantined emails table - stores raw bytes for messages quarantined by ClamAV
 CREATE TABLE IF NOT EXISTS quarantined_emails (
     id SERIAL PRIMARY KEY,

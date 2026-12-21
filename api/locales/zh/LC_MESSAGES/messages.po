@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-09-04 10:15+1000\n"
+"POT-Creation-Date: 2026-12-21 12:08+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: zh\n"
@@ -12,7 +12,7 @@ msgstr ""
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
-"Generated-By: Babel 2.18.0\n"
+"Generated-By: Babel 2.19.0\n"
 
 #: src/routes/alert_management.py:50
 msgid "Unable to load alert triggers. Please try again."
@@ -83,363 +83,371 @@ msgstr "未找到警报或已确认"
 msgid "Failed to acknowledge alert"
 msgstr "确认警报失败"
 
-#: src/routes/alerts.py:217
+#: src/routes/alerts.py:218
 msgid "Access denied"
 msgstr "拒绝访问"
 
-#: src/routes/alerts.py:221
+#: src/routes/alerts.py:222
 msgid "Invalid alert type"
 msgstr "无效的警报类型"
 
-#: src/routes/alerts.py:234
+#: src/routes/alerts.py:235
 msgid "Test alert created successfully!"
 msgstr "测试警报创建成功！"
 
-#: src/routes/alerts.py:238
+#: src/routes/alerts.py:239
 msgid "Failed to create test alert"
 msgstr "创建测试警报失败"
 
-#: src/routes/dashboard.py:215
+#: src/routes/dashboard.py:233
 msgid "Dashboard layout saved successfully!"
 msgstr "仪表板布局保存成功！"
 
-#: src/routes/dashboard.py:220
+#: src/routes/dashboard.py:238
 msgid "Failed to save dashboard layout"
 msgstr "保存仪表板布局失败"
 
-#: src/routes/emails.py:276
+#: src/routes/emails.py:277
 #, python-brace-format
 msgid "Imported {0} message(s)."
 msgstr "已导入 {0} 条消息。"
 
-#: src/routes/emails.py:278
+#: src/routes/emails.py:279
 #, python-brace-format
 msgid "{0} message(s) blocked (virus detected)."
 msgstr "已阻止 {0} 条消息（检测到病毒）。"
 
-#: src/routes/emails.py:282
+#: src/routes/emails.py:283
 #, python-brace-format
 msgid "... and {0} more issue(s)"
 msgstr "...以及另外 {0} 个问题"
 
-#: src/routes/emails.py:283 src/routes/emails.py:1113
+#: src/routes/emails.py:284 src/routes/emails.py:1138
 #, python-brace-format
 msgid "Issues: {0}"
 msgstr "问题：{0}"
 
-#: src/routes/emails.py:285
+#: src/routes/emails.py:286
 #, python-brace-format
 msgid "No messages were imported. {0}"
 msgstr "未导入任何消息。{0}"
 
-#: src/routes/emails.py:291
+#: src/routes/emails.py:292
 msgid "No messages were imported."
 msgstr "未导入任何消息。"
 
-#: src/routes/emails.py:1105
+#: src/routes/emails.py:1130
 #, python-brace-format
 msgid "Scanned {0} email(s)."
 msgstr "已扫描 {0} 封邮件。"
 
-#: src/routes/emails.py:1107
+#: src/routes/emails.py:1132
 #, python-brace-format
 msgid "{0} clean."
 msgstr "{0} 封正常。"
 
-#: src/routes/emails.py:1109
+#: src/routes/emails.py:1134
 #, python-brace-format
 msgid "{0} infected - review and quarantine as needed."
 msgstr "{0} 封受感染 - 请审查并根据需要隔离。"
 
-#: src/routes/emails.py:1111
+#: src/routes/emails.py:1136
 #, python-brace-format
 msgid "{0} skipped."
 msgstr "已跳过 {0} 条。"
 
-#: src/routes/emails.py:1152
+#: src/routes/emails.py:1178
 msgid "Email quarantined successfully."
 msgstr "邮件已成功隔离。"
 
-#: src/routes/emails.py:1154
+#: src/routes/emails.py:1180
 msgid "Email could not be quarantined (may already be quarantined)."
 msgstr "无法隔离该邮件（可能已处于隔离状态）。"
 
-#: src/routes/emails.py:1185
+#: src/routes/emails.py:1211
 #, python-brace-format
 msgid "Deleted {0} email(s) from the database."
 msgstr "已从数据库删除 {0} 封邮件。"
 
-#: src/routes/emails.py:1197
+#: src/routes/emails.py:1223
 #, python-brace-format
 msgid ""
 "Deleted {0} email(s) from the database. Mail server deletion had issues: "
 "{1}"
 msgstr "已从数据库删除 {0} 封邮件。邮件服务器删除时出现问题：{1}"
 
-#: src/routes/emails.py:1205
+#: src/routes/emails.py:1231
 #, python-brace-format
 msgid "Deleted {0} email(s) from database and mail server."
 msgstr "已从数据库和邮件服务器删除 {0} 封邮件。"
 
-#: src/routes/emails.py:1212
+#: src/routes/emails.py:1238
 msgid "Invalid delete mode selected."
 msgstr "所选删除模式无效。"
 
-#: src/routes/emails.py:1253
+#: src/routes/emails.py:1280
 #, python-brace-format
 msgid "Quarantined {0} email(s)."
 msgstr "已隔离 {0} 封邮件。"
 
-#: src/routes/emails.py:1255
+#: src/routes/emails.py:1282
 msgid "No emails were quarantined."
 msgstr "没有邮件被隔离。"
 
-#: src/routes/emails.py:1544
+#: src/routes/emails.py:1571
 msgid "No emails found to export."
 msgstr "未找到要导出的邮件。"
 
-#: src/routes/fetch_accounts.py:83
+#: src/routes/fetch_accounts.py:84
 #, python-brace-format
 msgid ""
 "Save the {0} account first, then use the OAuth Authorise button and test "
 "again."
 msgstr "请先保存 {0} 账户，然后使用“OAuth 授权”按钮并重新测试。"
 
-#: src/routes/fetch_accounts.py:99 src/routes/fetch_accounts.py:446
-#: src/routes/fetch_accounts.py:501
+#: src/routes/fetch_accounts.py:100 src/routes/fetch_accounts.py:469
+#: src/routes/fetch_accounts.py:524
 msgid "Account not found"
 msgstr "未找到账户"
 
-#: src/routes/fetch_accounts.py:105
+#: src/routes/fetch_accounts.py:106
 #, python-brace-format
 msgid "{0} OAuth Client ID and Secret must be configured for this account."
 msgstr "必须为此账户配置 {0} OAuth 客户端 ID 和密钥。"
 
-#: src/routes/fetch_accounts.py:115 src/routes/fetch_accounts.py:547
+#: src/routes/fetch_accounts.py:116 src/routes/fetch_accounts.py:570
 #, python-brace-format
 msgid "✗ Connection failed: {0}"
 msgstr "✗ 连接失败：{0}"
 
-#: src/routes/fetch_accounts.py:231 src/routes/fetch_accounts.py:320
-#: src/routes/fetch_accounts.py:575
+#: src/routes/fetch_accounts.py:254 src/routes/fetch_accounts.py:343
+#: src/routes/fetch_accounts.py:598
 #, python-brace-format
 msgid "Invalid account type: {0}"
 msgstr "无效的账户类型：{0}"
 
-#: src/routes/fetch_accounts.py:271
+#: src/routes/fetch_accounts.py:294
 #, python-brace-format
 msgid "{0} account created successfully"
 msgstr "{0} 账户创建成功"
 
-#: src/routes/fetch_accounts.py:277 src/routes/fetch_accounts.py:426
+#: src/routes/fetch_accounts.py:300 src/routes/fetch_accounts.py:449
 #, python-brace-format
 msgid "Account name '{0}' already exists. Please choose a different name."
 msgstr "账户名称 '{0}' 已存在。请选择其他名称。"
 
-#: src/routes/fetch_accounts.py:279
+#: src/routes/fetch_accounts.py:302
 #, python-brace-format
 msgid "Failed to create account: {0}"
 msgstr "创建账户失败：{0}"
 
-#: src/routes/fetch_accounts.py:355 src/routes/global_settings.py:254
-#: src/routes/profile.py:235 src/routes/profile.py:363 src/routes/roles.py:288
-#: src/routes/users.py:372
+#: src/routes/fetch_accounts.py:378 src/routes/global_settings.py:280
+#: src/routes/profile.py:263 src/routes/profile.py:409 src/routes/roles.py:288
+#: src/routes/users.py:378
 msgid "No changes detected."
 msgstr "未检测到更改。"
 
-#: src/routes/fetch_accounts.py:420
+#: src/routes/fetch_accounts.py:443
 #, python-brace-format
 msgid "{0} account updated successfully"
 msgstr "{0} 账户更新成功"
 
-#: src/routes/fetch_accounts.py:428
+#: src/routes/fetch_accounts.py:451
 #, python-brace-format
 msgid "Failed to update account: {0}"
 msgstr "更新账户失败：{0}"
 
-#: src/routes/fetch_accounts.py:454
+#: src/routes/fetch_accounts.py:477
 #, python-brace-format
 msgid "Fetch account '{0}' deleted. Emails retained."
 msgstr "已删除账户 '{0}'。邮件已保留。"
 
-#: src/routes/fetch_accounts.py:470
+#: src/routes/fetch_accounts.py:493
 #, python-brace-format
 msgid "Fetch account '{0}' and all related emails deleted."
 msgstr "已删除账户 '{0}' 及其所有相关邮件。"
 
-#: src/routes/fetch_accounts.py:473
+#: src/routes/fetch_accounts.py:496
 msgid "Invalid delete mode."
 msgstr "删除模式无效。"
 
-#: src/routes/fetch_accounts.py:522
+#: src/routes/fetch_accounts.py:545
 #, python-brace-format
 msgid "IMAP connection successful to {0}"
 msgstr "与 {0} 的 IMAP 连接成功"
 
-#: src/routes/fetch_accounts.py:535
+#: src/routes/fetch_accounts.py:558
 #, python-brace-format
 msgid "{0} OAuth Client ID and Secret must be configured for this account"
 msgstr "必须为此账户配置 {0} OAuth 客户端 ID 和密钥"
 
-#: src/routes/fetch_accounts.py:544
+#: src/routes/fetch_accounts.py:567
 #, python-brace-format
 msgid "✗ Unknown account type: {0}"
 msgstr "✗ 未知的账户类型：{0}"
 
-#: src/routes/fetch_accounts.py:645
+#: src/routes/fetch_accounts.py:668
 msgid "Connection successful"
 msgstr "连接成功"
 
-#: src/routes/fetch_accounts.py:649
+#: src/routes/fetch_accounts.py:672
 #, python-brace-format
 msgid "Connection failed: {0}"
 msgstr "连接失败：{0}"
 
-#: src/routes/global_settings.py:37 src/routes/profile.py:332
+#: src/routes/global_settings.py:42 src/routes/profile.py:360
 msgid "Items per page must be between 10 and 500."
 msgstr "每页条数必须在 10 到 500 之间。"
 
-#: src/routes/global_settings.py:39
+#: src/routes/global_settings.py:44
 msgid "Items per page must be a number between 10 and 500."
 msgstr "每页条数必须是 10 到 500 之间的数字。"
 
-#: src/routes/global_settings.py:44
+#: src/routes/global_settings.py:49
 msgid "Retention period must be at least 1."
 msgstr "保留期必须至少为 1。"
 
-#: src/routes/global_settings.py:46
+#: src/routes/global_settings.py:51
 msgid "Retention period must be a number of at least 1."
 msgstr "保留期必须是至少为 1 的数字。"
 
-#: src/routes/global_settings.py:49
+#: src/routes/global_settings.py:54
 msgid "Invalid retention unit selected."
 msgstr "所选保留单位无效。"
 
-#: src/routes/global_settings.py:54
+#: src/routes/global_settings.py:59
 msgid "Auto logout must be between 0 and 1440 minutes (0 disables it)."
 msgstr "自动注销时间必须在 0 到 1440 分钟之间（0 表示禁用）。"
 
-#: src/routes/global_settings.py:56
+#: src/routes/global_settings.py:61
 msgid "Auto logout must be a number of minutes."
 msgstr "自动注销时间必须是分钟数。"
 
-#: src/routes/global_settings.py:61
+#: src/routes/global_settings.py:66
 msgid "ClamAV port must be between 1 and 65535."
 msgstr "ClamAV 端口必须在 1 到 65535 之间。"
 
-#: src/routes/global_settings.py:63
+#: src/routes/global_settings.py:68
 msgid "ClamAV port must be a number."
 msgstr "ClamAV 端口必须是数字。"
 
-#: src/routes/global_settings.py:68
+#: src/routes/global_settings.py:73
 msgid "Max file size to scan must be at least 1024 bytes."
 msgstr "最大扫描文件大小必须至少为 1024 字节。"
 
-#: src/routes/global_settings.py:70
+#: src/routes/global_settings.py:75
 msgid "Max file size to scan must be a number of bytes."
 msgstr "最大扫描文件大小必须是字节数。"
 
-#: src/routes/global_settings.py:75
+#: src/routes/global_settings.py:80
 msgid "Quarantine retention must be at least 1 day."
 msgstr "隔离保留期必须至少为 1 天。"
 
-#: src/routes/global_settings.py:77
+#: src/routes/global_settings.py:82
 msgid "Quarantine retention must be a number of days."
 msgstr "隔离保留期必须是天数。"
 
-#: src/routes/global_settings.py:80
+#: src/routes/global_settings.py:89
+msgid "Log retention must be between 0 and 36500 days (0 keeps logs forever)."
+msgstr "日志保留期必须在 0 到 36500 天之间（0 表示永久保留日志）。"
+
+#: src/routes/global_settings.py:91
+msgid "Log retention must be a number of days."
+msgstr "日志保留期必须是天数。"
+
+#: src/routes/global_settings.py:94
 msgid "Invalid virus action selected."
 msgstr "所选病毒处理操作无效。"
 
-#: src/routes/global_settings.py:85
+#: src/routes/global_settings.py:99
 msgid "SMTP port must be between 1 and 65535."
 msgstr "SMTP 端口必须在 1 到 65535 之间。"
 
-#: src/routes/global_settings.py:87
+#: src/routes/global_settings.py:101
 msgid "SMTP port must be a number."
 msgstr "SMTP 端口必须是数字。"
 
-#: src/routes/global_settings.py:92
+#: src/routes/global_settings.py:106
 msgid "ClamAV alert grace period must be between 0 and 86400 seconds."
 msgstr "ClamAV 警报宽限期必须在 0 到 86400 秒之间。"
 
-#: src/routes/global_settings.py:94
+#: src/routes/global_settings.py:108
 msgid "ClamAV alert grace period must be a number of seconds."
 msgstr "ClamAV 警报宽限期必须是秒数。"
 
-#: src/routes/global_settings.py:98
+#: src/routes/global_settings.py:112
 #, python-brace-format
 msgid "Unknown timezone: {0}"
 msgstr "未知时区：{0}"
 
-#: src/routes/global_settings.py:273
+#: src/routes/global_settings.py:303
 msgid "Settings updated successfully."
 msgstr "设置更新成功。"
 
-#: src/routes/global_settings.py:278
+#: src/routes/global_settings.py:308
 #, python-brace-format
 msgid "Failed to save settings: {0}"
 msgstr "保存设置失败：{0}"
 
-#: src/routes/global_settings.py:300
+#: src/routes/global_settings.py:330
 msgid "Your account does not have an email address configured."
 msgstr "您的账户未配置电子邮件地址。"
 
-#: src/routes/global_settings.py:306
+#: src/routes/global_settings.py:336
 #, python-brace-format
 msgid "SMTP test successful: {0}"
 msgstr "SMTP 测试成功：{0}"
 
-#: src/routes/global_settings.py:308 src/routes/global_settings.py:312
+#: src/routes/global_settings.py:338 src/routes/global_settings.py:342
 #, python-brace-format
 msgid "SMTP test failed: {0}"
 msgstr "SMTP 测试失败：{0}"
 
-#: src/routes/profile.py:127 src/routes/users.py:530
+#: src/routes/profile.py:151 src/routes/users.py:543
 msgid "User not found."
 msgstr "未找到用户。"
 
-#: src/routes/profile.py:134
+#: src/routes/profile.py:158
 msgid "Current password is incorrect."
 msgstr "当前密码不正确。"
 
-#: src/routes/profile.py:138
+#: src/routes/profile.py:162
 msgid "An error occurred. Please try again."
 msgstr "发生错误。请重试。"
 
-#: src/routes/profile.py:143
+#: src/routes/profile.py:167
 msgid "New passwords do not match."
 msgstr "新密码不匹配。"
 
-#: src/routes/profile.py:152 src/routes/users.py:128 src/routes/users.py:391
+#: src/routes/profile.py:176 src/routes/users.py:131 src/routes/users.py:397
 msgid "Password must include upper, lower, number and be 8+ chars."
 msgstr "密码必须包含大写字母、小写字母、数字，并且长度至少为 8 个字符。"
 
-#: src/routes/profile.py:164
+#: src/routes/profile.py:192
 msgid "Password changed successfully."
 msgstr "密码修改成功。"
 
-#: src/routes/profile.py:169
+#: src/routes/profile.py:197
 msgid "Failed to update password. Please try again."
 msgstr "更新密码失败。请重试。"
 
-#: src/routes/profile.py:215 src/routes/users.py:133 src/routes/users.py:314
+#: src/routes/profile.py:243 src/routes/users.py:136 src/routes/users.py:320
 msgid "Invalid email format."
 msgstr "邮件格式无效。"
 
-#: src/routes/profile.py:245
+#: src/routes/profile.py:273
 msgid "Profile updated successfully."
 msgstr "个人资料更新成功。"
 
-#: src/routes/profile.py:250
+#: src/routes/profile.py:278
 msgid "Failed to update profile. Please try again."
 msgstr "更新个人资料失败。请重试。"
 
-#: src/routes/profile.py:394
+#: src/routes/profile.py:443
 msgid "User settings updated successfully."
 msgstr "用户设置更新成功。"
 
-#: src/routes/profile.py:399
+#: src/routes/profile.py:448
 msgid "Failed to update settings. Please try again."
 msgstr "更新设置失败。请重试。"
 
@@ -503,65 +511,65 @@ msgstr "角色 '{0}' 删除成功。"
 msgid "Failed to delete role."
 msgstr "删除角色失败。"
 
-#: src/routes/users.py:113 src/routes/users.py:299
+#: src/routes/users.py:116 src/routes/users.py:305
 msgid "Username must be at least 3 characters long."
 msgstr "用户名必须至少为 3 个字符。"
 
-#: src/routes/users.py:118 src/routes/users.py:309
+#: src/routes/users.py:121 src/routes/users.py:315
 #, python-brace-format
 msgid "Username '{0}' already exists."
 msgstr "用户名 '{0}' 已存在。"
 
-#: src/routes/users.py:138 src/routes/users.py:319
+#: src/routes/users.py:141 src/routes/users.py:325
 msgid "At least one role must be assigned."
 msgstr "必须至少分配一个角色。"
 
-#: src/routes/users.py:145 src/routes/users.py:326
+#: src/routes/users.py:148 src/routes/users.py:332
 msgid "Invalid role selection."
 msgstr "角色选择无效。"
 
-#: src/routes/users.py:191
+#: src/routes/users.py:194
 #, python-brace-format
 msgid "User '{0}' created successfully"
 msgstr "用户 '{0}' 创建成功"
 
-#: src/routes/users.py:195
+#: src/routes/users.py:198
 msgid "User creation failed. Please try again."
 msgstr "创建用户失败。请重试。"
 
-#: src/routes/users.py:357
+#: src/routes/users.py:363
 msgid "You cannot remove your own administrative access."
 msgstr "您不能移除自己的管理访问权限。"
 
-#: src/routes/users.py:456
+#: src/routes/users.py:469
 msgid "User updated successfully."
 msgstr "用户更新成功。"
 
-#: src/routes/users.py:461
+#: src/routes/users.py:474
 msgid "User update failed. Please try again."
 msgstr "更新用户失败。请重试。"
 
-#: src/routes/users.py:480
+#: src/routes/users.py:493
 msgid "You cannot delete your own account."
 msgstr "您不能删除自己的账户。"
 
-#: src/routes/users.py:495
+#: src/routes/users.py:508
 msgid "User deleted successfully."
 msgstr "用户删除成功。"
 
-#: src/routes/users.py:500
+#: src/routes/users.py:513
 msgid "User deletion failed. Please try again."
 msgstr "删除用户失败。请重试。"
 
-#: src/routes/users.py:519
+#: src/routes/users.py:532
 msgid "You cannot disable your own account."
 msgstr "您不能停用自己的账户。"
 
-#: src/routes/users.py:544
+#: src/routes/users.py:557
 msgid "User status updated successfully."
 msgstr "用户状态更新成功。"
 
-#: src/routes/users.py:549
+#: src/routes/users.py:562
 msgid "User status update failed. Please try again."
 msgstr "更新用户状态失败。请重试。"
 
@@ -636,123 +644,123 @@ msgstr "滚动到顶部"
 msgid "Back to top"
 msgstr "返回顶部"
 
-#: templates/base.html:4 templates/base.html:49 templates/base.html:170
+#: templates/base.html:4 templates/base.html:109 templates/base.html:231
 msgid "Daygle Mail Archiver"
 msgstr "Daygle Mail Archiver"
 
-#: templates/base.html:59
+#: templates/base.html:119
 msgid "Dashboard"
 msgstr "仪表板"
 
-#: templates/base.html:63
+#: templates/base.html:123
 msgid "Emails"
 msgstr "电子邮件"
 
-#: templates/base.html:76
+#: templates/base.html:136
 msgid "Operations & Monitoring"
 msgstr "操作与监控"
 
-#: templates/base.html:80
+#: templates/base.html:140
 msgid "Fetch Accounts"
 msgstr "获取账户"
 
-#: templates/base.html:86
+#: templates/base.html:146
 msgid "System Status"
 msgstr "系统状态"
 
-#: templates/base.html:92
+#: templates/base.html:152
 msgid "Reports"
 msgstr "报告"
 
-#: templates/base.html:98
+#: templates/base.html:158
 msgid "Quarantine"
 msgstr "隔离"
 
-#: templates/base.html:104
+#: templates/base.html:164
 msgid "Import/Export"
 msgstr "导入/导出"
 
-#: templates/base.html:110
+#: templates/base.html:171
 msgid "System Management"
 msgstr "系统管理"
 
-#: templates/base.html:114
+#: templates/base.html:175
 msgid "Alert Management"
 msgstr "警报管理"
 
-#: templates/base.html:120 templates/global-settings.html:3
+#: templates/base.html:181 templates/global-settings.html:3
 #: templates/global-settings.html:10
 msgid "Global Settings"
 msgstr "全局设置"
 
-#: templates/base.html:126
+#: templates/base.html:187
 msgid "User Management"
 msgstr "用户管理"
 
-#: templates/base.html:132
+#: templates/base.html:193
 msgid "Role Management"
 msgstr "角色管理"
 
-#: templates/base.html:138
+#: templates/base.html:199
 msgid "Logs"
 msgstr "日志"
 
-#: templates/base.html:147
+#: templates/base.html:208
 msgid "Help"
 msgstr "帮助"
 
-#: templates/base.html:151
+#: templates/base.html:212
 msgid "About"
 msgstr "关于"
 
-#: templates/base.html:155
+#: templates/base.html:216
 msgid "Donate"
 msgstr "捐赠"
 
-#: templates/base.html:176
+#: templates/base.html:237
 msgid "View Alerts"
 msgstr "查看警报"
 
-#: templates/base.html:194
+#: templates/base.html:255
 msgid "Profile"
 msgstr "个人资料"
 
-#: templates/base.html:198
+#: templates/base.html:259
 msgid "User Settings"
 msgstr "用户设置"
 
-#: templates/base.html:200 templates/base.html:203
+#: templates/base.html:261 templates/base.html:264
 #: templates/forgot-password.html:29 templates/login.html:22
 #: templates/setup.html:65
 msgid "Toggle Theme"
 msgstr "切换主题"
 
-#: templates/base.html:208 templates/change-password.html:3
+#: templates/base.html:269 templates/change-password.html:3
 #: templates/change-password.html:10 templates/change-password.html:38
 msgid "Change Password"
 msgstr "更改密码"
 
-#: templates/base.html:213
+#: templates/base.html:276
 msgid "Logout"
 msgstr "登出"
 
-#: templates/base.html:220
+#: templates/base.html:284
 msgid "Login"
 msgstr "登录"
 
-#: templates/base.html:357
+#: templates/base.html:420
 msgid "Theme saved"
 msgstr "主题已保存"
 
-#: templates/base.html:359 templates/base.html:362
+#: templates/base.html:422 templates/base.html:425
 msgid "Theme saved locally"
 msgstr "主题已在本地保存"
 
-#: templates/base.html:365
+#: templates/base.html:428
 msgid "Theme applied"
 msgstr "主题已应用"
 
-#: templates/change-password.html:9 templates/set-password.html:9
+#: templates/change-password.html:9
 msgid "Security"
 msgstr "安全"
 
@@ -760,8 +768,8 @@ msgstr "安全"
 msgid "Update the password you use to sign in to the archive."
 msgstr "更新您登录归档所使用的密码。"
 
-#: templates/change-password.html:18 templates/login.html:65
-#: templates/set-password.html:19 templates/setup.html:136
+#: templates/change-password.html:18 templates/login.html:66
+#: templates/setup.html:137
 msgid "Password"
 msgstr "密码"
 
@@ -773,20 +781,19 @@ msgstr "当前密码"
 msgid "Enter your current password"
 msgstr "输入您当前的密码"
 
-#: templates/change-password.html:28 templates/reset-password.html:39
+#: templates/change-password.html:28 templates/reset-password.html:40
 msgid "New Password"
 msgstr "新密码"
 
-#: templates/change-password.html:29 templates/reset-password.html:40
-#: templates/set-password.html:28
+#: templates/change-password.html:29 templates/reset-password.html:41
 msgid "Enter your new password"
 msgstr "请输入您的新密码"
 
-#: templates/change-password.html:32 templates/reset-password.html:47
+#: templates/change-password.html:32 templates/reset-password.html:48
 msgid "Confirm New Password"
 msgstr "确认新密码"
 
-#: templates/change-password.html:33 templates/reset-password.html:48
+#: templates/change-password.html:33 templates/reset-password.html:49
 msgid "Confirm your new password"
 msgstr "请确认您的新密码"
 
@@ -806,7 +813,7 @@ msgstr "保存布局"
 msgid "Reset Layout"
 msgstr "重置布局"
 
-#: templates/dashboard.html:38 templates/global-settings.html:328
+#: templates/dashboard.html:38 templates/global-settings.html:345
 msgid "Cancel"
 msgstr "取消"
 
@@ -954,37 +961,37 @@ msgid "Language"
 msgstr "语言"
 
 #: templates/forgot-password.html:38 templates/forgot-password.html:53
-#: templates/login.html:29 templates/login.html:72
+#: templates/login.html:29 templates/login.html:73
 #: templates/reset-password.html:24 templates/setup.html:72
-#: templates/setup.html:100
+#: templates/setup.html:101
 msgid "English"
 msgstr "English"
 
 #: templates/forgot-password.html:39 templates/forgot-password.html:54
-#: templates/login.html:30 templates/login.html:73
+#: templates/login.html:30 templates/login.html:74
 #: templates/reset-password.html:25 templates/setup.html:73
-#: templates/setup.html:101
+#: templates/setup.html:102
 msgid "Español"
 msgstr "Español"
 
 #: templates/forgot-password.html:40 templates/forgot-password.html:55
-#: templates/login.html:31 templates/login.html:74
+#: templates/login.html:31 templates/login.html:75
 #: templates/reset-password.html:26 templates/setup.html:74
-#: templates/setup.html:102
+#: templates/setup.html:103
 msgid "Français"
 msgstr "Français"
 
 #: templates/forgot-password.html:41 templates/forgot-password.html:56
-#: templates/login.html:32 templates/login.html:75
+#: templates/login.html:32 templates/login.html:76
 #: templates/reset-password.html:27 templates/setup.html:75
-#: templates/setup.html:103
+#: templates/setup.html:104
 msgid "Deutsch"
 msgstr "Deutsch"
 
 #: templates/forgot-password.html:42 templates/forgot-password.html:57
-#: templates/login.html:33 templates/login.html:76
+#: templates/login.html:33 templates/login.html:77
 #: templates/reset-password.html:28 templates/setup.html:76
-#: templates/setup.html:104
+#: templates/setup.html:105
 msgid "中文"
 msgstr "中文"
 
@@ -996,19 +1003,19 @@ msgstr "忘记密码"
 msgid "Enter your email address to reset your password or unlock your account"
 msgstr "输入您的邮箱地址以重置密码或解锁账户"
 
-#: templates/forgot-password.html:64 templates/setup.html:129
+#: templates/forgot-password.html:65 templates/setup.html:130
 msgid "Email Address"
 msgstr "电子邮件地址"
 
-#: templates/forgot-password.html:65
+#: templates/forgot-password.html:66
 msgid "Enter your email address"
 msgstr "请输入您的电子邮件地址"
 
-#: templates/forgot-password.html:70
+#: templates/forgot-password.html:71
 msgid "Send Reset Link"
 msgstr "发送重置链接"
 
-#: templates/forgot-password.html:77 templates/reset-password.html:60
+#: templates/forgot-password.html:78 templates/reset-password.html:61
 msgid "Back to Login"
 msgstr "返回登录"
 
@@ -1327,202 +1334,217 @@ msgid "Emails older than this period will be automatically deleted"
 msgstr "超过此期限的邮件将被自动删除"
 
 #: templates/global-settings.html:172
+msgid "Log Retention Policy"
+msgstr "日志保留策略"
+
+#: templates/global-settings.html:177
+msgid "Log Retention (days)"
+msgstr "日志保留期（天）"
+
+#: templates/global-settings.html:179
+msgid ""
+"System logs older than this period are deleted automatically. Set to 0 to"
+" keep logs forever."
+msgstr ""
+"超过此期限的系统日志将被自动删除。设置为 0 可永久保留日志。"
+
+#: templates/global-settings.html:189
 msgid "Virus Scanning (ClamAV)"
 msgstr "病毒扫描（ClamAV）"
 
-#: templates/global-settings.html:179
+#: templates/global-settings.html:196
 msgid "Enable Virus Scanning"
 msgstr "启用病毒扫描"
 
-#: templates/global-settings.html:180
+#: templates/global-settings.html:197
 msgid "Scan incoming emails for viruses using ClamAV"
 msgstr "使用 ClamAV 扫描传入邮件中的病毒"
 
-#: templates/global-settings.html:185
+#: templates/global-settings.html:202
 msgid "ClamAV Host"
 msgstr "ClamAV 主机"
 
-#: templates/global-settings.html:187
+#: templates/global-settings.html:204
 msgid "Hostname or IP address of the ClamAV daemon (default: clamav for Docker)"
 msgstr "ClamAV 守护进程的主机名或 IP（默认：Docker 下为 clamav）"
 
-#: templates/global-settings.html:191
+#: templates/global-settings.html:208
 msgid "ClamAV Port"
 msgstr "ClamAV 端口"
 
-#: templates/global-settings.html:193
+#: templates/global-settings.html:210
 msgid "Port number for the ClamAV daemon (default: 3310)"
 msgstr "ClamAV 守护进程端口号（默认：3310）"
 
-#: templates/global-settings.html:197
+#: templates/global-settings.html:214
 msgid "Action When Virus Detected"
 msgstr "检测到病毒时的操作"
 
-#: templates/global-settings.html:199
+#: templates/global-settings.html:216
 msgid "Quarantine (Store with virus flag)"
 msgstr "隔离（带病毒标记存储）"
 
-#: templates/global-settings.html:200
+#: templates/global-settings.html:217
 msgid "Reject (Do not store infected emails)"
 msgstr "拒绝（不存储感染邮件）"
 
-#: templates/global-settings.html:201
+#: templates/global-settings.html:218
 msgid "Log Only (Store all emails, log detections)"
 msgstr "仅记录（存储所有邮件，记录检测）"
 
-#: templates/global-settings.html:204
+#: templates/global-settings.html:221
 msgid "Quarantine:"
 msgstr "隔离："
 
-#: templates/global-settings.html:204
+#: templates/global-settings.html:221
 msgid "Emails with viruses are stored but marked as infected for review"
 msgstr "带病毒的邮件会被存储但标记为感染以供审查"
 
-#: templates/global-settings.html:205
+#: templates/global-settings.html:222
 msgid "Reject:"
 msgstr "拒绝："
 
-#: templates/global-settings.html:205
+#: templates/global-settings.html:222
 msgid "Emails with viruses are not stored in the database"
 msgstr "带病毒的邮件不会存储在数据库中"
 
-#: templates/global-settings.html:206
+#: templates/global-settings.html:223
 msgid "Log Only:"
 msgstr "仅记录："
 
-#: templates/global-settings.html:206
+#: templates/global-settings.html:223
 msgid "All emails are stored, virus detections are logged for monitoring"
 msgstr "所有邮件均被存储，病毒检测结果会记录以便监控"
 
-#: templates/global-settings.html:211
+#: templates/global-settings.html:228
 msgid "Max File Size to Scan (bytes)"
 msgstr "扫描的最大文件大小（字节）"
 
-#: templates/global-settings.html:213
+#: templates/global-settings.html:230
 msgid "Files larger than this size will not be scanned by ClamAV"
 msgstr "大于此大小的文件不会被 ClamAV 扫描"
 
-#: templates/global-settings.html:217
+#: templates/global-settings.html:234
 msgid "Outage Alert Grace Period (seconds)"
 msgstr "中断警报宽限期（秒）"
 
-#: templates/global-settings.html:219
+#: templates/global-settings.html:236
 msgid ""
 "How long a ClamAV outage must persist before an alert is raised. "
 "Suppresses brief blips during signature-database reloads."
 msgstr "ClamAV 中断必须持续多长时间才会发出警报。在签名数据库重新加载期间抑制短暂中断。"
 
-#: templates/global-settings.html:229
+#: templates/global-settings.html:246
 msgid "Quarantine Settings"
 msgstr "隔离设置"
 
-#: templates/global-settings.html:236
+#: templates/global-settings.html:253
 msgid "Store quarantined emails in database"
 msgstr "在数据库中存储隔离的邮件"
 
-#: templates/global-settings.html:237
+#: templates/global-settings.html:254
 msgid ""
 "When enabled, infected message payloads are moved to the "
 "quarantined_emails table (recommended for auditability)"
 msgstr "启用后，感染的消息负载将移动到 quarantined_emails 表（建议用于审计）"
 
-#: templates/global-settings.html:242
+#: templates/global-settings.html:259
 msgid "Quarantine Retention (days)"
 msgstr "隔离保留（天）"
 
-#: templates/global-settings.html:244
+#: templates/global-settings.html:261
 msgid "Number of days to retain quarantined messages before automatic purge"
 msgstr "在自动清理之前保留隔离消息的天数"
 
-#: templates/global-settings.html:250
+#: templates/global-settings.html:267
 msgid "Encrypt quarantined data at rest"
 msgstr "对静态隔离数据加密"
 
-#: templates/global-settings.html:251
+#: templates/global-settings.html:268
 msgid ""
 "Requires CLAMAV_QUARANTINE_KEY to be configured in the environment or "
 "config file (see README)"
 msgstr "需要在环境或配置文件中配置 CLAMAV_QUARANTINE_KEY（见 README）"
 
-#: templates/global-settings.html:263
+#: templates/global-settings.html:280
 msgid "SMTP Email Configuration"
 msgstr "SMTP 邮件配置"
 
-#: templates/global-settings.html:272
+#: templates/global-settings.html:289
 msgid "Enable Email Alerts"
 msgstr "启用邮件警报"
 
-#: templates/global-settings.html:273
+#: templates/global-settings.html:290
 msgid "Send email notifications for system alerts and important events"
 msgstr "为系统警报和重要事件发送电子邮件通知"
 
-#: templates/global-settings.html:278
+#: templates/global-settings.html:295
 msgid "SMTP Host"
 msgstr "SMTP 主机"
 
-#: templates/global-settings.html:280
+#: templates/global-settings.html:297
 msgid "SMTP server hostname or IP address"
 msgstr "SMTP 服务器主机名或 IP 地址"
 
-#: templates/global-settings.html:284
+#: templates/global-settings.html:301
 msgid "SMTP Port"
 msgstr "SMTP 端口"
 
-#: templates/global-settings.html:286
+#: templates/global-settings.html:303
 msgid "SMTP server port (587 for TLS, 465 for SSL, 25 for plain)"
 msgstr "SMTP 服务器端口（587 用于 TLS，465 用于 SSL，25 用于明文）"
 
-#: templates/global-settings.html:290
+#: templates/global-settings.html:307
 msgid "SMTP Username"
 msgstr "SMTP 用户名"
 
-#: templates/global-settings.html:292
+#: templates/global-settings.html:309
 msgid "Username for SMTP authentication (usually your email address)"
 msgstr "SMTP 验证用户名（通常为您的电子邮件地址）"
 
-#: templates/global-settings.html:296
+#: templates/global-settings.html:313
 msgid "SMTP Password"
 msgstr "SMTP 密码"
 
-#: templates/global-settings.html:299
+#: templates/global-settings.html:316
 msgid "A password is currently stored. Leave this field blank to keep it."
 msgstr "当前已存储密码。将此字段留空以保留它。"
 
-#: templates/global-settings.html:301
+#: templates/global-settings.html:318
 msgid "Password for SMTP authentication (use app passwords for Gmail)"
 msgstr "SMTP 身份验证密码（对 Gmail 使用应用专用密码）"
 
-#: templates/global-settings.html:308
+#: templates/global-settings.html:325
 msgid "Use STARTTLS"
 msgstr "使用 STARTTLS"
 
-#: templates/global-settings.html:309
+#: templates/global-settings.html:326
 msgid ""
 "Use STARTTLS for secure connection (recommended, e.g. port 587). When "
 "disabled, implicit SSL is used (e.g. port 465)."
 msgstr "使用 STARTTLS 进行安全连接（推荐，例如端口 587）。禁用时使用隐式 SSL（例如端口 465）。"
 
-#: templates/global-settings.html:314
+#: templates/global-settings.html:331
 msgid "From Email Address"
 msgstr "发件邮箱地址"
 
-#: templates/global-settings.html:316
+#: templates/global-settings.html:333
 msgid "Email address to send alerts from"
 msgstr "用于发送警报的邮箱地址"
 
-#: templates/global-settings.html:320
+#: templates/global-settings.html:337
 msgid "From Name"
 msgstr "发件人名称"
 
-#: templates/global-settings.html:322
+#: templates/global-settings.html:339
 msgid "Display name for alert emails"
 msgstr "警报邮件显示名称"
 
-#: templates/global-settings.html:332
+#: templates/global-settings.html:349
 msgid "Save Settings"
 msgstr "保存设置"
 
-#: templates/global-settings.html:345
+#: templates/global-settings.html:362
 msgid "Send Test Email"
 msgstr "发送测试邮件"
 
@@ -1530,23 +1552,23 @@ msgstr "发送测试邮件"
 msgid "Sign in to access your archived emails"
 msgstr "登录以访问您的存档电子邮件"
 
-#: templates/login.html:60 templates/setup.html:108
+#: templates/login.html:61 templates/setup.html:109
 msgid "Username"
 msgstr "用户名"
 
-#: templates/login.html:61
+#: templates/login.html:62
 msgid "Enter your username"
 msgstr "输入您的用户名"
 
-#: templates/login.html:66
+#: templates/login.html:67
 msgid "Enter your password"
 msgstr "输入您的密码"
 
-#: templates/login.html:82
+#: templates/login.html:83
 msgid "Sign In"
 msgstr "登录"
 
-#: templates/login.html:91
+#: templates/login.html:92
 msgid "Forgot Password?"
 msgstr "忘记密码？"
 
@@ -1663,7 +1685,7 @@ msgstr "管理您的个人信息、分配的角色和最近的登录活动。"
 msgid "Personal Information"
 msgstr "个人信息"
 
-#: templates/profile.html:31 templates/setup.html:115
+#: templates/profile.html:31 templates/setup.html:116
 msgid "First Name"
 msgstr "名字"
 
@@ -1671,7 +1693,7 @@ msgstr "名字"
 msgid "First name"
 msgstr "名"
 
-#: templates/profile.html:40 templates/setup.html:122
+#: templates/profile.html:40 templates/setup.html:123
 msgid "Last Name"
 msgstr "姓氏"
 
@@ -1771,7 +1793,7 @@ msgstr "恢复"
 msgid "Delete"
 msgstr "删除"
 
-#: templates/reset-password.html:18 templates/reset-password.html:53
+#: templates/reset-password.html:18 templates/reset-password.html:54
 msgid "Reset Password"
 msgstr "重置密码"
 
@@ -1779,7 +1801,7 @@ msgstr "重置密码"
 msgid "Enter your new password below"
 msgstr "在下方输入您的新密码"
 
-#: templates/reset-password.html:42
+#: templates/reset-password.html:43
 msgid ""
 "Password must be at least 8 characters long and contain uppercase, "
 "lowercase, and numeric characters."
@@ -1805,18 +1827,6 @@ msgstr "此角色用于什么？"
 msgid "Find permission"
 msgstr "查找权限"
 
-#: templates/set-password.html:10
-msgid "Set Your Password"
-msgstr "设置您的密码"
-
-#: templates/set-password.html:11
-msgid "This is your first login - choose a password for your account."
-msgstr "这是您的首次登录 - 请为您的账户选择密码。"
-
-#: templates/set-password.html:34
-msgid "Re-enter your password"
-msgstr "再次输入您的密码"
-
 #: templates/setup.html:4
 msgid "Initial Setup - Daygle Mail Archiver"
 msgstr "初始设置 - Daygle 邮件归档器"
@@ -1839,55 +1849,55 @@ msgid ""
 "will have full access to all system features."
 msgstr "此向导将创建您的主要管理员帐户。该帐户将对所有系统功能具有完全访问权限。"
 
-#: templates/setup.html:110
+#: templates/setup.html:111
 msgid "administrator"
 msgstr "管理员"
 
-#: templates/setup.html:111
+#: templates/setup.html:112
 msgid "Choose a unique username for the administrator account"
 msgstr "为管理员帐户选择唯一的用户名"
 
-#: templates/setup.html:117
+#: templates/setup.html:118
 msgid "John"
 msgstr "约翰"
 
-#: templates/setup.html:118
+#: templates/setup.html:119
 msgid "Optional - your first name"
 msgstr "可选 - 您的名字"
 
-#: templates/setup.html:124
+#: templates/setup.html:125
 msgid "Smith"
 msgstr "史密斯"
 
-#: templates/setup.html:125
+#: templates/setup.html:126
 msgid "Optional - your last name"
 msgstr "可选 - 您的姓氏"
 
-#: templates/setup.html:131
+#: templates/setup.html:132
 msgid "admin@example.com"
 msgstr "admin@example.com"
 
-#: templates/setup.html:132
+#: templates/setup.html:133
 msgid "Optional - for notifications and account recovery"
 msgstr "可选 - 用于通知和帐户恢复"
 
-#: templates/setup.html:137
+#: templates/setup.html:138
 msgid "Choose a strong password"
 msgstr "选择一个强密码"
 
-#: templates/setup.html:138
+#: templates/setup.html:139
 msgid "Must be at least 8 characters and include a mix of letters and numbers"
 msgstr "必须至少 8 个字符长，并包含字母和数字的组合"
 
-#: templates/setup.html:142
+#: templates/setup.html:143
 msgid "Confirm Password"
 msgstr "确认密码"
 
-#: templates/setup.html:143
+#: templates/setup.html:144
 msgid "Confirm password"
 msgstr "确认密码"
 
-#: templates/setup.html:149
+#: templates/setup.html:150
 msgid "Create Administrator"
 msgstr "创建管理员"
 
@@ -1962,4 +1972,13 @@ msgstr "您不能删除自己的账户"
 #: templates/users.html:77
 msgid "Find role"
 msgstr "查找角色"
+
+#~ msgid "Set Your Password"
+#~ msgstr "设置您的密码"
+
+#~ msgid "This is your first login - choose a password for your account."
+#~ msgstr "这是您的首次登录 - 请为您的账户选择密码。"
+
+#~ msgid "Re-enter your password"
+#~ msgstr "再次输入您的密码"
 

@@ -33,6 +33,7 @@ def _valid_values(**overrides):
         "clamav_port": 3310,
         "clamav_max_file_size": 10485760,
         "clamav_quarantine_retention_days": 90,
+        "log_retention_days": 90,
         "clamav_action": "quarantine",
         "smtp_port": 587,
         "clamav_failure_grace_seconds": 300,
@@ -90,6 +91,15 @@ def test_clamav_max_file_size_minimum():
 def test_quarantine_retention_must_be_positive():
     assert validate_global_settings(_valid_values(clamav_quarantine_retention_days=1)) is None
     assert validate_global_settings(_valid_values(clamav_quarantine_retention_days=0)) is not None
+
+
+def test_log_retention_bounds():
+    assert validate_global_settings(_valid_values(log_retention_days=0)) is None  # disabled
+    assert validate_global_settings(_valid_values(log_retention_days=1)) is None
+    assert validate_global_settings(_valid_values(log_retention_days=36500)) is None
+    assert validate_global_settings(_valid_values(log_retention_days=-1)) is not None
+    assert validate_global_settings(_valid_values(log_retention_days=36501)) is not None
+    assert validate_global_settings(_valid_values(log_retention_days="abc")) is not None
 
 
 def test_clamav_action_enum():

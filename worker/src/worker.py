@@ -42,9 +42,12 @@ POLL_INTERVAL_FALLBACK = 300  # seconds
 # PostgreSQL INTEGER column maximum is 2^31 - 1; synthetic UIDs stay below it.
 _MAX_SYNTHETIC_UID = 2_147_483_646
 
-# Retention purge drains the archive in batches so a single cycle never loads
-# the whole (potentially very large) table into memory.
+# Retention purge drains the archive and logs in batches so a single cycle
+# never loads the whole (potentially very large) table into memory.
 PURGE_BATCH_SIZE = 1000
+DEFAULT_LOG_RETENTION_DAYS = 0
+MAX_LOG_RETENTION_DAYS = 36500
+LOG_PURGE_MAX_BATCHES = 10
 
 
 def stable_uid(email_id: str) -> int:
@@ -1068,8 +1071,76 @@ def _delete_from_mail_servers(records, accounts_by_name, source_key="source", fo
             log_error("Retention", f"Failed to delete from mail server {source}: {e}")
 
 
-def purge_old_emails():
+def purge_old_logs(settings=None):
+    """Delete system logs older than the configured retention period.
+
+    Returns the number of deleted log rows. A value of 0 disables log purging.
+    Invalid values are logged and skipped so a bad setting never deletes the
+    whole log table or stops the worker.
+    """
+    if settings is None:
+        settings = get_settings()
+
+    raw_days = settings.get("log_retention_days", str(DEFAULT_LOG_RETENTION_DAYS))
+    try:
+        retention_days = int(raw_days)
+    except (TypeError, ValueError):
+        retention_days = -1
+
+    if retention_days != 0 and not 1 <= retention_days <= MAX_LOG_RETENTION_DAYS:
+        log_error("Retention", f"Invalid log_retention_days setting: {raw_days!r}")
+        return 0
+    if retention_days == 0:
+        return 0
+
+    cutoff = datetime.now(timezone.utc) - timedelta(days=retention_days)
+    total_deleted = 0
+    # Bound each cycle so a large backlog cannot delay account polling for too
+    # long. Any remaining expired rows are removed on the next cycle.
+    for _ in range(LOG_PURGE_MAX_BATCHES):
+        batch = query(
+            """
+            SELECT id
+            FROM logs
+            WHERE timestamp < :cutoff
+            ORDER BY timestamp, id
+            LIMIT :batch
+            """,
+            {"cutoff": cutoff, "batch": PURGE_BATCH_SIZE},
+        ).mappings().all()
+        if not batch:
+            break
+
+        ids = [row["id"] for row in batch]
+        execute("DELETE FROM logs WHERE id = ANY(:ids)", {"ids": ids})
+        total_deleted += len(ids)
+
+    if total_deleted:
+        log_error(
+            "Retention",
+            f"Purged {total_deleted} logs older than {retention_days} days",
+            level="info",
+        )
+    return total_deleted
+
+
+def run_retention():
+    """Run each retention task independently so one failure cannot block others."""
     settings = get_settings()
+    try:
+        purge_old_logs(settings)
+    except Exception as e:
+        log_error("Retention", f"Failed to purge old logs: {e}")
+    try:
+        purge_old_emails(settings)
+    except Exception as e:
+        log_error("Worker", f"Unexpected error during retention purge: {e}")
+
+
+def purge_old_emails(settings=None):
+    if settings is None:
+        settings = get_settings()
+
     enable_purge = settings.get("enable_purge", "false").lower() == "true"
     if not enable_purge:
         return
@@ -1234,10 +1305,6 @@ def main_loop():
             time.sleep(60)
             continue
 
-        if not accounts:
-            time.sleep(60)  # Check again in 1 minute
-            continue
-
         now = time.time()
 
         for account in accounts:
@@ -1257,10 +1324,11 @@ def main_loop():
                     log_error("Worker", f"Unexpected error processing account {account_id}: {e}")
                 last_processed[account_id] = now
 
-        # Purge old emails after processing all accounts (run once per cycle).
-        # Batched internally; failures are logged, never fatal.
+        # Purge old emails and logs after processing all accounts (run once per
+        # cycle, even when no accounts are configured). Batched internally;
+        # failures are logged, never fatal.
         try:
-            purge_old_emails()
+            run_retention()
         except Exception as e:
             log_error("Worker", f"Unexpected error during retention purge: {e}")
 
