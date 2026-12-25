@@ -9,15 +9,11 @@ from ..utils.alerts import create_alert, get_alerts, acknowledge_alert, acknowle
 from ..utils.timezone import convert_utc_to_user_timezone, get_user_timezone
 from ..utils.permissions import PermissionChecker, require_permission, PERMISSIONS
 from ..utils.i18n import request_gettext
+from ..utils.web import flash, require_login
 from .reports import get_user_date_format
 
 router = APIRouter()
 
-def require_login(request: Request):
-    return "user_id" in request.session
-
-def flash(request: Request, message: str, category: str = 'info'):
-    request.session["flash"] = {"message": message, "type": category}
 
 @router.get("/alerts")
 def alerts_page(

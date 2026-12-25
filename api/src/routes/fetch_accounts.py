@@ -1,15 +1,19 @@
+import requests
 from fastapi import APIRouter, Request, Form
 from fastapi.responses import RedirectResponse
 from sqlalchemy import text
 
+from ..utils.config import get_config
 from ..utils.db import query, transaction
 from ..utils.crypto import encrypt_password, decrypt_password
 from ..utils.logger import log
+from ..utils.oauth_helpers import get_valid_token
 from ..utils.templates import templates
 from ..utils.permissions import require_permission, PERMISSIONS
 from ..utils.i18n import request_gettext
 from ..utils.timezone import format_datetime, get_display_prefs
-from imaplib import IMAP4, IMAP4_SSL
+from ..utils.web import flash, require_login
+from shared import imap
 
 router = APIRouter()
 
@@ -24,12 +28,11 @@ JSON_SAFE_FIELDS = [
 ]
 
 
-def require_login(request: Request):
-    return "user_id" in request.session
-
-
-def flash(request: Request, message: str, category: str = 'info'):
-    request.session["flash"] = {"message": message, "type": category}
+def _probe_imap(host: str, port: int, username: str, password: str, use_ssl: bool, require_starttls: bool) -> None:
+    """Log in the same way the worker does; raises when that fails."""
+    imap.close(imap.connect(
+        host, port, username, password, use_ssl=use_ssl, require_starttls=require_starttls,
+    ))
 
 
 def _probe_oauth_api(account_id: int, account_type: str) -> tuple:
@@ -37,9 +40,6 @@ def _probe_oauth_api(account_id: int, account_type: str) -> tuple:
 
     Returns ``(ok, message)``. Raises on transport errors (caught by callers).
     """
-    import requests
-    from ..utils.oauth_helpers import get_valid_token
-
     access_token = get_valid_token(account_id, account_type)
     if not access_token:
         return False, f"✗ {account_type.upper()} authentication failed - please re-authorise"
@@ -57,15 +57,15 @@ def _probe_oauth_api(account_id: int, account_type: str) -> tuple:
         return False, f"✗ Gmail API connection failed: {response.status_code}"
 
     if account_type == "o365":
+        # Probe the mailbox itself: the authorised scope is Mail.ReadWrite, which
+        # does not grant access to the /me profile (that needs User.Read).
         response = requests.get(
-            "https://graph.microsoft.com/v1.0/me",
+            "https://graph.microsoft.com/v1.0/me/mailFolders/inbox",
             headers=headers,
             timeout=10,
         )
         if response.status_code == 200:
-            user = response.json()
-            email = user.get("mail") or user.get("userPrincipalName", "unknown")
-            return True, f"Office 365 API connection successful ({email})"
+            return True, "Office 365 API connection successful"
         return False, f"✗ Office 365 API connection failed: {response.status_code}"
 
     return False, f"✗ Unknown account type: {account_type}"
@@ -161,13 +161,8 @@ def list_accounts(request: Request, _=require_permission(PERMISSIONS["view_fetch
                fa.poll_interval_seconds, fa.delete_after_processing, fa.expunge_deleted, fa.enabled,
                fa.oauth_client_id,
                fa.last_heartbeat, fa.last_success, fa.last_error,
-               COUNT(e.id) as email_count
+               (SELECT COUNT(*) FROM emails e WHERE e.source = fa.name) as email_count
         FROM fetch_accounts fa
-        LEFT JOIN emails e ON e.source = fa.name
-        GROUP BY fa.id, fa.name, fa.account_type, fa.host, fa.port, fa.username, fa.use_ssl, fa.require_starttls,
-                 fa.poll_interval_seconds, fa.delete_after_processing, fa.expunge_deleted, fa.enabled,
-                 fa.oauth_client_id,
-                 fa.last_heartbeat, fa.last_success, fa.last_error
         ORDER BY fa.id
         LIMIT :limit OFFSET :offset
         """,
@@ -200,7 +195,6 @@ def list_accounts(request: Request, _=require_permission(PERMISSIONS["view_fetch
 
     msg = request.session.pop("flash", None)
 
-    from ..utils.config import get_config
     public_base_url = (get_config("PUBLIC_BASE_URL") or "").rstrip("/")
 
     return templates.TemplateResponse(
@@ -422,8 +416,9 @@ def update_account(
                 params,
             )
 
-            # Emails and quarantined emails reference the account by name; keep
-            # them pointing at the new name so history is not orphaned on rename.
+            # Emails, quarantined emails and provider-id aliases reference the
+            # account by name; keep them pointing at the new name so history is
+            # not orphaned (and Gmail/O365 mail not re-archived) on rename.
             if old_name and old_name != name:
                 conn.execute(
                     text("UPDATE emails SET source = :new_name WHERE source = :old_name"),
@@ -434,6 +429,10 @@ def update_account(
                         "UPDATE quarantined_emails SET original_source = :new_name "
                         "WHERE original_source = :old_name"
                     ),
+                    {"new_name": name, "old_name": old_name},
+                )
+                conn.execute(
+                    text("UPDATE email_uid_aliases SET source = :new_name WHERE source = :old_name"),
                     {"new_name": name, "old_name": old_name},
                 )
 
@@ -485,6 +484,7 @@ def delete_account(request: Request, id: int, _=require_permission(PERMISSIONS["
                 text("DELETE FROM quarantined_emails WHERE original_source = :name"),
                 {"name": account["name"]},
             )
+            conn.execute(text("DELETE FROM email_uid_aliases WHERE source = :name"), {"name": account["name"]})
             conn.execute(text("DELETE FROM fetch_accounts WHERE id = :id"), {"id": id})
 
         username = request.session.get("username", "unknown")
@@ -528,28 +528,12 @@ def test_account_connection(
     
     try:
         if account_type == "imap":
-            # Test IMAP connection
             password = decrypt_password(acc["password_encrypted"]) if acc["password_encrypted"] else ""
-            
-            conn = None
-            try:
-                if acc["use_ssl"]:
-                    conn = IMAP4_SSL(acc["host"], acc["port"])
-                    conn.login(acc["username"], password)
-                else:
-                    conn = IMAP4(acc["host"], acc["port"])
-                    if acc["require_starttls"]:
-                        conn.starttls()
-                    conn.login(acc["username"], password)
-                
-                flash(request, _("IMAP connection successful to {0}").format(acc['host']), "success")
-            finally:
-                if conn:
-                    try:
-                        conn.logout()
-                    except Exception:
-                        pass
-            
+            _probe_imap(
+                acc["host"], acc["port"], acc["username"], password, acc["use_ssl"], acc["require_starttls"],
+            )
+            flash(request, _("IMAP connection successful to {0}").format(acc['host']), "success")
+
         elif account_type in ("gmail", "o365"):
             # Test OAuth API connection
             if not acc["oauth_client_id"] or not acc["oauth_client_secret"]:
@@ -614,70 +598,11 @@ def test_connection(
         if acc and acc["password_encrypted"]:
             password = decrypt_password(acc["password_encrypted"])
 
-    conn = None
     try:
-        if use_ssl:
-            conn = IMAP4_SSL(host, port)
-            conn.login(username, password)
-
-        else:
-            conn = IMAP4(host, port)
-
-            if require_starttls:
-                conn.starttls()
-
-                caps = conn.capability()
-
-                # Normalize capabilities
-                normalized_caps = []
-                for c in caps:
-                    if isinstance(c, list):
-                        for sub in c:
-                            normalized_caps.append(sub if isinstance(sub, bytes) else str(sub).encode("utf-8"))
-                    else:
-                        normalized_caps.append(c if isinstance(c, bytes) else str(c).encode("utf-8"))
-
-                caps_flat = b" ".join(normalized_caps)
-
-                if b"AUTH=LOGIN" in caps_flat:
-                    conn.login(username, password)
-
-                elif b"AUTH=PLAIN" in caps_flat:
-                    import base64
-                    
-                    def try_plain(authzid, authcid, pw):
-                        auth_string = base64.b64encode(
-                            f"{authzid}\0{authcid}\0{pw}".encode("utf-8")
-                        ).decode("ascii")
-                        return conn.authenticate("PLAIN", lambda _: auth_string)
-
-                    try:
-                        try_plain("", username, password)
-                    except Exception:
-                        try:
-                            try_plain(username, username, password)
-                        except Exception:
-                            raise RuntimeError("SASL PLAIN authentication failed for all variants") from None
-
-                else:
-                    raise RuntimeError("Server does not advertise AUTH=LOGIN or AUTH=PLAIN after STARTTLS")
-
-            else:
-                conn.login(username, password)
-
+        _probe_imap(host, port, username, password, use_ssl, require_starttls)
         flash(request, _("Connection successful"), "success")
-
     except Exception as e:
         log("error", "FetchAccounts", f"IMAP test connection failed: {str(e)}")
         flash(request, _("Connection failed: {0}").format(str(e)), "error")
-    finally:
-        if conn:
-            try:
-                conn.logout()
-            except Exception:
-                pass
 
-    # The result is flashed; return to the list page like every other branch
-    # of this route. The previous re-render omitted the accounts context the
-    # template requires and would have crashed.
     return RedirectResponse("/fetch-accounts", status_code=303)

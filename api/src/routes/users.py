@@ -1,7 +1,6 @@
 from fastapi import APIRouter, Request, Form
 from fastapi.responses import RedirectResponse, JSONResponse
 from sqlalchemy import text
-import bcrypt
 import re
 from typing import List
 
@@ -9,16 +8,32 @@ from ..utils.db import query, execute, transaction
 from ..utils.logger import log
 from ..utils.templates import templates
 from ..utils.timezone import format_datetime, get_display_prefs
-from ..utils.permissions import require_permission, PERMISSIONS, check_privileged_role_assignment
+from ..utils.passwords import hash_password, meets_password_policy
+from ..utils.permissions import (
+    require_permission, PERMISSIONS, check_privileged_role_assignment, check_privileged_user_target,
+)
 from ..utils.i18n import request_gettext
+from ..utils.web import flash
 
 router = APIRouter()
 
 
-def flash(request: Request, message, category: str = "info"):
-    request.session["flash"] = (
-        message if isinstance(message, dict) else {"message": message, "type": category}
-    )
+def _redirect(request: Request, message: str, category: str) -> RedirectResponse:
+    flash(request, message, category)
+    return RedirectResponse("/users", status_code=303)
+
+
+def _is_valid_email(email: str) -> bool:
+    return re.match(r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$", email) is not None
+
+
+def _get_auto_logout_minutes() -> int:
+    """Idle limit in minutes, used to show users as online or offline."""
+    setting = query("SELECT value FROM settings WHERE key = 'auto_logout_minutes'").mappings().first()
+    try:
+        return int(setting["value"]) if setting else 60
+    except (TypeError, ValueError):
+        return 60
 
 
 # ---------------------------------------------------------
@@ -29,12 +44,7 @@ def list_users(
     request: Request,
     _=require_permission(PERMISSIONS["view_users"])
 ):
-    # Get auto-logout setting for online/offline calculation
-    auto_logout_setting = query("SELECT value FROM settings WHERE key = 'auto_logout_minutes'").mappings().first()
-    try:
-        auto_logout_minutes = int(auto_logout_setting["value"]) if auto_logout_setting else 60
-    except (TypeError, ValueError):
-        auto_logout_minutes = 60
+    auto_logout_minutes = _get_auto_logout_minutes()
 
     users = query("""
         SELECT 
@@ -113,51 +123,39 @@ def create_user(
 
     # Username validation
     if len(username) < 3:
-        flash(request, _("Username must be at least 3 characters long."), "error")
-        return RedirectResponse("/users", status_code=303)
+        return _redirect(request, _("Username must be at least 3 characters long."), "error")
 
     # Unique username
     if query("SELECT id FROM users WHERE username = :u", {"u": username}).first():
-        flash(request, _("Username '{0}' already exists.").format(username), "error")
-        return RedirectResponse("/users", status_code=303)
+        return _redirect(request, _("Username '{0}' already exists.").format(username), "error")
 
     # Password validation
-    if (
-        len(password) < 8
-        or not re.search(r"[a-z]", password)
-        or not re.search(r"[A-Z]", password)
-        or not re.search(r"[0-9]", password)
-    ):
-        flash(request, _("Password must include upper, lower, number and be 8+ chars."), "error")
-        return RedirectResponse("/users", status_code=303)
+    if not meets_password_policy(password):
+        return _redirect(request, _("Password must include upper, lower, number and be 8+ chars."), "error")
 
     # Email validation
-    if email and not re.match(r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$", email):
-        flash(request, _("Invalid email format."), "error")
-        return RedirectResponse("/users", status_code=303)
+    if email and not _is_valid_email(email):
+        return _redirect(request, _("Invalid email format."), "error")
 
     # Must have at least one role
     if not role_ids:
-        flash(request, _("At least one role must be assigned."), "error")
-        return RedirectResponse("/users", status_code=303)
+        return _redirect(request, _("At least one role must be assigned."), "error")
 
     # Normalize + dedupe role ids before touching the DB
     try:
         role_ids = sorted({int(r) for r in role_ids})
     except (TypeError, ValueError):
-        flash(request, _("Invalid role selection."), "error")
-        return RedirectResponse("/users", status_code=303)
+        return _redirect(request, _("Invalid role selection."), "error")
 
     # A user manager cannot assign roles that carry privileged permissions they
     # do not hold themselves (prevents self-escalation via a god-role).
     error = check_privileged_role_assignment(request, role_ids)
     if error:
-        flash(request, error, "error")
-        return RedirectResponse("/users", status_code=303)
+        return _redirect(request, error, "error")
 
     try:
         # Hash password
-        hash_pw = bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+        hash_pw = hash_password(password)
 
         # Create the user and assign roles atomically so a failure cannot leave
         # a user account with no (or a partial set of) roles.
@@ -191,13 +189,12 @@ def create_user(
                 """), {"user_id": user_id, "role_id": role_id, "assigned_by": assigned_by})
 
         log("info", "Users", f"Admin '{admin_username}' created user '{username}' with roles {role_ids}")
-        flash(request, _("User '{0}' created successfully").format(username), "success")
+        return _redirect(request, _("User '{0}' created successfully").format(username), "success")
 
     except Exception as e:
         log("error", "Users", f"Failed to create user '{username}': {str(e)}")
-        flash(request, _("User creation failed. Please try again."), "error")
+        return _redirect(request, _("User creation failed. Please try again."), "error")
 
-    return RedirectResponse("/users", status_code=303)
 
 @router.get("/api/users/{user_id}")
 def get_user(
@@ -208,12 +205,7 @@ def get_user(
     """API endpoint to get user details for editing"""
 
     try:
-        # Get auto-logout setting for online/offline calculation
-        auto_logout_setting = query("SELECT value FROM settings WHERE key = 'auto_logout_minutes'").mappings().first()
-        try:
-            auto_logout_minutes = int(auto_logout_setting["value"]) if auto_logout_setting else 60
-        except (TypeError, ValueError):
-            auto_logout_minutes = 60
+        auto_logout_minutes = _get_auto_logout_minutes()
 
         user = query("""
             SELECT id, username, first_name, last_name, email,
@@ -302,8 +294,7 @@ def update_user(
 
     # Validate username
     if len(username) < 3:
-        flash(request, _("Username must be at least 3 characters long."), "error")
-        return RedirectResponse("/users", status_code=303)
+        return _redirect(request, _("Username must be at least 3 characters long."), "error")
 
     # Unique username check
     existing = query("""
@@ -312,25 +303,21 @@ def update_user(
     """, {"u": username, "id": user_id}).mappings().first()
 
     if existing:
-        flash(request, _("Username '{0}' already exists.").format(username), "error")
-        return RedirectResponse("/users", status_code=303)
+        return _redirect(request, _("Username '{0}' already exists.").format(username), "error")
 
     # Email validation
-    if email and not re.match(r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$", email):
-        flash(request, _("Invalid email format."), "error")
-        return RedirectResponse("/users", status_code=303)
+    if email and not _is_valid_email(email):
+        return _redirect(request, _("Invalid email format."), "error")
 
     # Must have at least one role
     if not role_ids:
-        flash(request, _("At least one role must be assigned."), "error")
-        return RedirectResponse("/users", status_code=303)
+        return _redirect(request, _("At least one role must be assigned."), "error")
 
     # Normalize + dedupe role ids before touching the DB
     try:
         new_role_ids = sorted({int(r) for r in role_ids})
     except (TypeError, ValueError):
-        flash(request, _("Invalid role selection."), "error")
-        return RedirectResponse("/users", status_code=303)
+        return _redirect(request, _("Invalid role selection."), "error")
 
     try:
         # Fetch current user values
@@ -347,6 +334,11 @@ def update_user(
 
         current_role_ids = {int(r["role_id"]) for r in current_role_rows}
 
+        if user_id != current_user_id:
+            error = check_privileged_user_target(request, user_id)
+            if error:
+                return _redirect(request, error, "error")
+
         # Prevent self-lockout: user cannot remove their own admin-level access
         if user_id == current_user_id:
             # Check if the new role set still includes a role with manage_users permission
@@ -360,8 +352,7 @@ def update_user(
             admin_role_ids = {int(r["role_id"]) for r in admin_roles}
 
             if not (set(new_role_ids) & admin_role_ids):
-                flash(request, _("You cannot remove your own administrative access."), "error")
-                return RedirectResponse("/users", status_code=303)
+                return _redirect(request, _("You cannot remove your own administrative access."), "error")
 
         # Detect no-op
         if (
@@ -375,27 +366,19 @@ def update_user(
             and bool(current["enabled"]) == (True if user_id == current_user_id else bool(enabled))
             and current_role_ids == set(new_role_ids)
         ):
-            flash(request, _("No changes detected."), "info")
-            return RedirectResponse("/users", status_code=303)
+            return _redirect(request, _("No changes detected."), "info")
 
         # Only guard the assignment when the role set actually changes, so a user
         # demoted by someone else can still update their own profile.
         if current_role_ids != set(new_role_ids):
             error = check_privileged_role_assignment(request, new_role_ids)
             if error:
-                flash(request, error, "error")
-                return RedirectResponse("/users", status_code=303)
+                return _redirect(request, error, "error")
 
         # Password policy is validated up front so the failure surfaces as a
         # specific message instead of a generic transaction rollback.
-        if password and (
-            len(password) < 8
-            or not re.search(r"[a-z]", password)
-            or not re.search(r"[A-Z]", password)
-            or not re.search(r"[0-9]", password)
-        ):
-            flash(request, _("Password must include upper, lower, number and be 8+ chars."), "error")
-            return RedirectResponse("/users", status_code=303)
+        if password and not meets_password_policy(password):
+            return _redirect(request, _("Password must include upper, lower, number and be 8+ chars."), "error")
 
         assigned_by = request.session.get("user_id")
         assigned_by = int(assigned_by) if assigned_by else None
@@ -405,7 +388,7 @@ def update_user(
         with transaction() as conn:
             # Password update
             if password:
-                hash_pw = bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+                hash_pw = hash_password(password)
 
                 result = conn.execute(text("""
                     UPDATE users
@@ -466,14 +449,12 @@ def update_user(
                     VALUES (:user_id, :role_id, :assigned_by)
                 """), {"user_id": user_id, "role_id": rid, "assigned_by": assigned_by})
 
-        flash(request, _("User updated successfully."), "success")
+        return _redirect(request, _("User updated successfully."), "success")
 
     except Exception as e:
         log("error", "Users",
             f"Failed to update user {user_id} by admin '{admin_username}': {str(e)}")
-        flash(request, _("User update failed. Please try again."), "error")
-
-    return RedirectResponse("/users", status_code=303)
+        return _redirect(request, _("User update failed. Please try again."), "error")
 
 
 # ---------------------------------------------------------
@@ -490,10 +471,13 @@ def delete_user(
     admin_username = request.session.get("username", "unknown")
 
     if user_id == current_user_id:
-        flash(request, _("You cannot delete your own account."), "error")
-        return RedirectResponse("/users", status_code=303)
+        return _redirect(request, _("You cannot delete your own account."), "error")
 
     try:
+        error = check_privileged_user_target(request, user_id)
+        if error:
+            return _redirect(request, error, "error")
+
         user = query("""
             SELECT username FROM users WHERE id = :id
         """, {"id": user_id}).mappings().first()
@@ -505,14 +489,12 @@ def delete_user(
         log("info", "Users",
             f"Admin '{admin_username}' deleted user '{username}' (ID: {user_id})")
 
-        flash(request, _("User deleted successfully."), "success")
+        return _redirect(request, _("User deleted successfully."), "success")
 
     except Exception as e:
         log("error", "Users",
             f"Failed to delete user {user_id} by admin '{admin_username}': {str(e)}")
-        flash(request, _("User deletion failed. Please try again."), "error")
-
-    return RedirectResponse("/users", status_code=303)
+        return _redirect(request, _("User deletion failed. Please try again."), "error")
 
 
 # ---------------------------------------------------------
@@ -529,8 +511,7 @@ def toggle_user_enabled(
     admin_username = request.session.get("username", "unknown")
 
     if user_id == current_user_id:
-        flash(request, _("You cannot disable your own account."), "error")
-        return RedirectResponse("/users", status_code=303)
+        return _redirect(request, _("You cannot disable your own account."), "error")
 
     try:
         user = query("""
@@ -540,8 +521,11 @@ def toggle_user_enabled(
         """, {"id": user_id}).mappings().first()
 
         if not user:
-            flash(request, _("User not found."), "error")
-            return RedirectResponse("/users", status_code=303)
+            return _redirect(request, _("User not found."), "error")
+
+        error = check_privileged_user_target(request, user_id)
+        if error:
+            return _redirect(request, error, "error")
 
         execute("""
             UPDATE users
@@ -554,11 +538,9 @@ def toggle_user_enabled(
         log("info", "Users",
             f"Admin '{admin_username}' {new_status} user '{user['username']}' (ID: {user_id})")
 
-        flash(request, _("User status updated successfully."), "success")
+        return _redirect(request, _("User status updated successfully."), "success")
 
     except Exception as e:
         log("error", "Users",
             f"Failed to toggle user {user_id} by admin '{admin_username}': {str(e)}")
-        flash(request, _("User status update failed. Please try again."), "error")
-
-    return RedirectResponse("/users", status_code=303)
+        return _redirect(request, _("User status update failed. Please try again."), "error")

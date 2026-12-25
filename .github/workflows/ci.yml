@@ -17,9 +17,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 3.12 is the runtime (see Dockerfiles); 3.11 guards against accidental
-        # use of 3.12-only syntax in code that may be run locally on 3.11.
-        python-version: ["3.11", "3.12"]
+        # 3.15 is the runtime (see Dockerfiles); 3.11 guards against accidental
+        # use of newer syntax in code that may be run locally on 3.11.
+        python-version: ["3.11", "3.15"]
     steps:
       - uses: actions/checkout@v7
 
@@ -32,21 +32,16 @@ jobs:
         run: python -m pip install --upgrade pip && python -m pip install -r requirements-dev.txt
 
       - name: Byte-compile all sources
-        run: python -m compileall -q api/src worker/src
+        run: python -m compileall -q api/src worker/src shared
 
-      - name: Verify vendored frontend assets
-        run: pytest -q tests/test_vendor_assets.py
-
-      - name: Verify translation catalogs are in sync and complete
-        # Regenerates messages.pot from the current source and asserts it
-        # matches the committed catalog, then checks every language is 100%
-        # translated (no missing, empty, or fuzzy msgids).
-        run: pytest -q tests/test_i18n_catalog.py
+      - name: Run the test suite
+        # Includes the vendored-asset and translation-catalog checks.
+        run: pytest -q
 
       - name: Ruff (error-level checks only)
         # Restrict to checks that catch real defects (syntax errors, undefined
         # names, invalid comparisons) rather than style, so the gate is stable.
-        run: ruff check --select E9,F63,F7,F82 api/src worker/src
+        run: ruff check --select E9,F63,F7,F82 api/src worker/src shared
 
       - name: Audit API Python dependencies
         run: pip-audit -r api/requirements.txt

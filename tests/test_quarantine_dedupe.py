@@ -46,6 +46,9 @@ class _VirusScanner:
     def requires_scan(self):
         return True
 
+    def exceeds_scan_limit(self, _raw):
+        return False
+
     def scan(self, _raw):
         return True, "Eicar-Test", datetime.now(timezone.utc), True
 
@@ -265,7 +268,7 @@ def test_worker_quarantine_insert_is_idempotent():
 def test_manual_quarantine_does_not_delete_archive_copy_on_duplicate():
     emails = (ROOT / "api" / "src" / "routes" / "emails.py").read_text(encoding="utf-8")
     start = emails.index("def _quarantine_emails")
-    end = emails.index("def _delete_emails_from_db", start)
+    end = emails.index("_MBOX_FROM_LINE = ", start)
     function = emails[start:end]
 
     assert "ON CONFLICT DO NOTHING" in function

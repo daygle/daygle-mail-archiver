@@ -1,20 +1,19 @@
 FROM python:3.15-slim-bookworm
 # To pin to an exact image digest replace the FROM line with a digest-pinned reference,
-# e.g. `FROM python:3.12-slim-bookworm@sha256:<digest>`.
-# Get the digest locally with: `docker pull python:3.12-slim-bookworm` then
-# `docker inspect --format='{{index .RepoDigests 0}}' python:3.12-slim-bookworm`.
+# e.g. `FROM python:3.15-slim-bookworm@sha256:<digest>`.
+# Get the digest locally with: `docker pull python:3.15-slim-bookworm` then
+# `docker inspect --format='{{index .RepoDigests 0}}' python:3.15-slim-bookworm`.
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 
 WORKDIR /app
 
-# Install system deps for psycopg2 and PostgreSQL client tools (minimal)
+# Install system deps for psycopg2, and curl for the health check
 # include `build-essential` to ensure libc headers are available when building wheels
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     libpq-dev \
-    postgresql-client \
     curl \
     && rm -rf /var/lib/apt/lists/*
 

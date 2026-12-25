@@ -7,10 +7,12 @@ from typing import Optional
 from ..utils.db import query, transaction
 from ..utils.logger import log
 from ..utils.templates import templates
+from ..utils.crypto import encrypt_password
 from ..utils.email import test_smtp_connection
 from ..utils.permissions import require_permission, PERMISSIONS
 from ..utils.i18n import request_gettext
 from ..utils.timezone import invalidate_display_prefs
+from ..utils.web import flash
 
 ALLOWED_THEMES = ("system", "light", "dark")
 ALLOWED_RETENTION_UNITS = ("days", "months", "years")
@@ -123,12 +125,6 @@ def validate_global_settings(values: dict, current_timezone: Optional[str] = Non
 router = APIRouter()
 
 
-def flash(request: Request, message, category: str = "info"):
-    request.session["flash"] = (
-        message if isinstance(message, dict) else {"message": message, "type": category}
-    )
-
-
 # ---------------------------------------------------------
 # GLOBAL SETTINGS FORM
 # ---------------------------------------------------------
@@ -172,10 +168,9 @@ def save_settings(
     clamav_host: str = Form("clamav"),
     clamav_port: int = Form(3310),
     clamav_action: str = Form("quarantine"),
-    clamav_quarantine_in_db: bool = Form(True),
+    clamav_quarantine_in_db: bool = Form(False),
     clamav_quarantine_retention_days: int = Form(90),
     clamav_max_file_size: int = Form(10485760),
-
     clamav_quarantine_encrypt: bool = Form(False),
     clamav_failure_grace_seconds: int = Form(300),
     smtp_enabled: bool = Form(False),
@@ -183,7 +178,7 @@ def save_settings(
     smtp_port: int = Form(587),
     smtp_username: str = Form(""),
     smtp_password: str = Form(""),
-    smtp_use_tls: bool = Form(True),
+    smtp_use_tls: bool = Form(False),
     smtp_from_email: str = Form(""),
     smtp_from_name: str = Form("Daygle Mail Archiver"),
     auto_logout_minutes: int = Form(60),
@@ -229,17 +224,9 @@ def save_settings(
         # Encrypt SMTP password before storage.
         # If the submitted password field is empty the user did not change it,
         # so keep the currently stored (already-encrypted) value.
-        if smtp_password:
-            try:
-                from ..utils.crypto import encrypt_password
-                smtp_password_stored = encrypt_password(smtp_password)
-            except Exception as e:
-                # Encryption unavailable (e.g. IMAP_PASSWORD_KEY not configured);
-                # fall back to storing as-is so SMTP still functions, but warn the admin.
-                log("warning", "Settings", f"SMTP password encryption failed; storing in plaintext: {e}")
-                smtp_password_stored = smtp_password
-        else:
-            smtp_password_stored = old_settings.get("smtp_password", "")
+        smtp_password_stored = (
+            encrypt_password(smtp_password) if smtp_password else old_settings.get("smtp_password", "")
+        )
 
         settings_data = [
             ("page_size", str(page_size)),

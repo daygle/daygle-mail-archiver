@@ -1,45 +1,79 @@
 import asyncio
-import time
-from pathlib import Path
-from fastapi import FastAPI, Request
-from fastapi.staticfiles import StaticFiles
-from fastapi.responses import RedirectResponse, JSONResponse
-from starlette.middleware.sessions import SessionMiddleware
-from starlette.middleware.cors import CORSMiddleware
 import logging
+import secrets
+import time
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy.exc import OperationalError
+from starlette.middleware.cors import CORSMiddleware
+from starlette.middleware.sessions import SessionMiddleware
 
 from .routes import (
-    emails, fetch_accounts, global_settings, login, users, profile, logs,
-    dashboard, worker_status, oauth, donate, help, about, reports, alerts,
-    alert_management, quarantine, roles
+    alert_management, alerts, dashboard, emails, fetch_accounts, global_settings,
+    info_pages, login, logs, oauth, profile, quarantine, reports, roles, users,
+    worker_status,
 )
-from .utils.logger import log
+from .routes.login import is_setup_complete
 from .utils.config import get_config
+from .utils.crypto import decrypt_password, encrypt_password
 from .utils.db import query, execute
+from .utils.logger import log
+from .utils.permissions import PermissionChecker
 from .utils.security_middleware import SecurityMiddleware
+from .utils.templates import templates
 from .utils.timezone import parse_email_date
-
-# ---------------------------------------------------------
-# Helper: Extract client IP safely (proxy-aware)
-# ---------------------------------------------------------
-def get_client_ip(request: Request) -> str:
-    forwarded = request.headers.get("X-Forwarded-For")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host
+from .utils.web import get_client_ip
 
 
 # ---------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------
-SESSION_SECRET = get_config("SESSION_SECRET", "change-me")
-if SESSION_SECRET == "change-me":
-    logging.error("⚠️  SESSION_SECRET is set to default value. Please set a secure secret in production!")
+# Values published in this repository. Anyone could sign a session cookie for
+# any user with them, so they are treated as if no secret was configured.
+_PLACEHOLDER_PREFIXES = ("change-me", "change_me")
+
+
+def _load_session_secret() -> str:
+    secret = (get_config("SESSION_SECRET") or "").strip()
+    if secret and not secret.lower().startswith(_PLACEHOLDER_PREFIXES):
+        return secret
+    logging.error(
+        "SESSION_SECRET is not set (or still has its example value). Using a random secret: "
+        "every user is logged out whenever the API restarts. Set SESSION_SECRET to fix this."
+    )
+    return secrets.token_urlsafe(48)
+
+
+SESSION_SECRET = _load_session_secret()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    log("info", "System", "Daygle Mail Archiver API started", "")
+    # The startup migrations run in threads and are not awaited, so startup
+    # completes immediately; errors are logged inside each function. The
+    # references keep the tasks from being garbage-collected while they run.
+    background = [
+        asyncio.create_task(asyncio.to_thread(_backfill_date_parsed)),
+        asyncio.create_task(asyncio.to_thread(_migrate_oauth_client_secrets)),
+    ]
+    yield
+    for task in background:
+        task.cancel()
+    log("info", "System", "Daygle Mail Archiver API shutting down", "")
+
 
 app = FastAPI(
     title="Daygle Mail Archiver",
     description="Email archiving and management system",
-    version="1.0.0"
+    version="1.0.0",
+    lifespan=lifespan,
 )
 
 # ---------------------------------------------------------
@@ -95,15 +129,24 @@ async def add_security_headers(request: Request, call_next):
 # ---------------------------------------------------------
 # Setup Completion Middleware
 # ---------------------------------------------------------
+def _database_unavailable() -> JSONResponse:
+    return JSONResponse(
+        status_code=503,
+        content={"error": "The database is currently unavailable. Please try again later."},
+    )
+
+
 @app.middleware("http")
 async def check_setup_completion(request: Request, call_next):
-    skip_paths = ["/setup", "/login", "/health", "/static", "/403", "/about", "/help"]
-    if any(request.url.path.startswith(path) for path in skip_paths):
-        return await call_next(request)
-
-    from .routes.login import is_setup_complete
-    if not is_setup_complete():
-        return RedirectResponse("/setup", status_code=303)
+    skip_paths = ("/setup", "/login", "/health", "/static", "/403", "/about", "/help")
+    if not request.url.path.startswith(skip_paths):
+        try:
+            setup_complete = await run_in_threadpool(is_setup_complete)
+        except Exception as e:
+            logging.error(f"Could not check whether setup is complete: {e}")
+            return _database_unavailable()
+        if not setup_complete:
+            return RedirectResponse("/setup", status_code=303)
 
     return await call_next(request)
 
@@ -134,80 +177,63 @@ def _get_auto_logout_minutes():
     return minutes
 
 
+def _refresh_session_permissions(request: Request) -> None:
+    """Periodically reload the permission snapshot kept in the session.
+
+    Role changes then apply to navigation without requiring a new login. The
+    snapshot is only overwritten after a successful load, and retries after a
+    failure are throttled too.
+    """
+    now = time.time()
+    if now - (request.session.get("_permissions_refreshed_at") or 0) <= _PERMISSIONS_REFRESH_INTERVAL:
+        return
+    checker = PermissionChecker(request)
+    permissions = checker.get_user_permissions()
+    if checker._permissions_cache is not None:
+        request.session["permissions"] = permissions
+    request.session["_permissions_refreshed_at"] = now
+
+
+def _track_activity(request: Request) -> bool:
+    """Record the user's activity; return False when the session has expired."""
+    user_id = request.session["user_id"]
+    minutes = _get_auto_logout_minutes()
+    if minutes and minutes > 0:
+        user = query("SELECT last_seen FROM users WHERE id = :id", {"id": user_id}).mappings().first()
+        last_seen = user["last_seen"] if user else None
+        if last_seen and datetime.now(timezone.utc) - last_seen > timedelta(minutes=minutes):
+            username = request.session.get("username", "unknown")
+            log("info", "Security", f"Auto-logout due to inactivity for user {username}")
+            return False
+
+    execute(
+        "UPDATE users SET last_seen = NOW(), last_login_ip = :ip WHERE id = :uid",
+        {"uid": user_id, "ip": get_client_ip(request)},
+    )
+    return True
+
+
 @app.middleware("http")
 async def update_last_seen(request: Request, call_next):
-    # Periodically refresh the session permission snapshot so role changes
-    # apply to navigation without requiring a new login. Only overwrite on a
-    # successful database load, and throttle retries after a failure.
-    if "session" in request.scope:
-        user_id = request.session.get("user_id")
-        if user_id:
-            now_ts = time.time()
-            last_refresh = request.session.get("_permissions_refreshed_at") or 0
-            if now_ts - last_refresh > _PERMISSIONS_REFRESH_INTERVAL:
-                try:
-                    from .utils.permissions import PermissionChecker
-                    checker = PermissionChecker(request)
-                    perms = checker.get_user_permissions()
-                    if checker._permissions_cache is not None:
-                        request.session["permissions"] = perms
-                except Exception as e:
-                    logging.debug(f"Permission refresh skipped: {e}")
-                request.session["_permissions_refreshed_at"] = now_ts
+    skip_paths = ("/login", "/setup", "/logout", "/static")
+    if request.session.get("user_id") and not request.url.path.startswith(skip_paths):
+        # Checked before the request is handled, so an expired session cannot
+        # perform one last action.
+        try:
+            active = await run_in_threadpool(_track_activity, request)
+        except Exception as e:
+            logging.error(f"Failed to update last_seen or auto-logout: {e}")
+            active = True
+        if not active:
+            request.session.clear()
+            return RedirectResponse("/login", status_code=303)
+        await run_in_threadpool(_refresh_session_permissions, request)
 
-    response = await call_next(request)
-
-    if "session" not in request.scope:
-        return response
-
-    user_id = request.session.get("user_id")
-    if not user_id:
-        return response
-
-    try:
-        # Skip auto-logout checks for authentication/setup endpoints
-        skip_paths = ["/login", "/setup", "/logout", "/static"]
-        if any(request.url.path.startswith(p) for p in skip_paths):
-            return response
-
-        # Auto-logout check
-        minutes = _get_auto_logout_minutes()
-
-        if minutes and minutes > 0:
-            user = query("SELECT last_seen FROM users WHERE id = :id", {"id": user_id}).mappings().first()
-            last_seen = user.get("last_seen") if user else None
-            try:
-                from datetime import datetime, timedelta
-                import pytz
-                now = datetime.now(pytz.UTC)
-                if last_seen and (now - last_seen) > timedelta(minutes=minutes):
-                    username = request.session.get("username", "unknown")
-                    log("info", "Security", f"Auto-logout due to inactivity for user {username}")
-                    request.session.clear()
-                    return RedirectResponse("/login", status_code=303)
-            except Exception as e:
-                logging.debug(f"Error evaluating auto-logout: {e}")
-
-        # Update last_seen + IP
-        ip = get_client_ip(request)
-        execute(
-            """
-            UPDATE users
-            SET last_seen = NOW(),
-                last_login_ip = :ip
-            WHERE id = :uid
-            """,
-            {"uid": user_id, "ip": ip}
-        )
-
-    except Exception as e:
-        logging.error(f"Failed to update last_seen or auto-logout: {e}")
-
-    return response
+    return await call_next(request)
 
 
 # Register SessionMiddleware after the decorator-based middleware so session
-# data is loaded before update_last_seen runs its permission refresh.
+# data is loaded before update_last_seen reads it.
 app.add_middleware(
     SessionMiddleware,
     secret_key=SESSION_SECRET,
@@ -226,6 +252,11 @@ async def internal_error_handler(request: Request, exc: Exception):
         status_code=500,
         content={"error": "Internal server error. Please try again later."}
     )
+
+@app.exception_handler(OperationalError)
+async def database_error_handler(request: Request, exc: OperationalError):
+    logging.error(f"Database error while handling {request.url.path}: {exc}")
+    return _database_unavailable()
 
 @app.exception_handler(404)
 async def not_found_handler(request: Request, exc: Exception):
@@ -263,9 +294,7 @@ app.include_router(reports.router)
 app.include_router(alerts.router)
 app.include_router(global_settings.router)
 app.include_router(alert_management.router)
-app.include_router(donate.router)
-app.include_router(help.router)
-app.include_router(about.router)
+app.include_router(info_pages.router)
 app.include_router(quarantine.router)
 
 # ---------------------------------------------------------
@@ -273,7 +302,6 @@ app.include_router(quarantine.router)
 # ---------------------------------------------------------
 @app.get("/")
 def root(request: Request):
-    from .routes.login import is_setup_complete
     if not is_setup_complete():
         return RedirectResponse("/setup", status_code=303)
     # If the visitor is authenticated send them to the dashboard, otherwise show the login page
@@ -283,7 +311,6 @@ def root(request: Request):
 
 @app.get("/403")
 def forbidden(request: Request):
-    from .utils.templates import templates
     return templates.TemplateResponse("403.html", {"request": request})
 
 @app.get("/health")
@@ -301,57 +328,48 @@ def health_check():
 # (the archival timestamp) instead of the email's actual date, causing the filter
 # to return zero results when the user selects a date range.
 # ---------------------------------------------------------
+_BACKFILL_BATCH = 500
+
+
+def _iter_batches(sql: str, batch_size: int):
+    """Yield batches of rows from ``sql``, paging on ``id > :last_id``.
+
+    Unlike OFFSET this never skips rows when processing a batch removes them
+    from the result set.
+    """
+    last_id = 0
+    while True:
+        rows = query(sql, {"last_id": last_id, "batch": batch_size}).mappings().all()
+        if rows:
+            yield rows
+            last_id = rows[-1]["id"]
+        if len(rows) < batch_size:
+            return
+
+
 def _backfill_date_parsed():
     """Populate date_parsed for emails/quarantined_emails where it is still NULL."""
-    _BATCH = 500  # rows per query to keep memory usage bounded
-
     for table in ("emails", "quarantined_emails"):
         try:
-            offset = 0
-            while True:
-                try:
-                    rows = query(
-                        f"SELECT id, date FROM {table}"
-                        " WHERE date_parsed IS NULL AND date IS NOT NULL"
-                        f" ORDER BY id LIMIT {_BATCH} OFFSET {offset}",
-                        {},
-                    ).mappings().all()
-                except Exception as exc:
-                    logging.warning(f"date_parsed backfill: could not query {table}: {exc}")
-                    break
-
-                if not rows:
-                    break
-
-                updates = []
+            updated = 0
+            for rows in _iter_batches(
+                f"SELECT id, date FROM {table}"
+                " WHERE date_parsed IS NULL AND date IS NOT NULL AND id > :last_id"
+                " ORDER BY id LIMIT :batch",
+                _BACKFILL_BATCH,
+            ):
                 for row in rows:
                     parsed = parse_email_date(row["date"])
                     if parsed is not None:
-                        updates.append({"dp": parsed, "id": row["id"]})
-
-                if updates:
-                    for upd in updates:
-                        try:
-                            execute(
-                                f"UPDATE {table} SET date_parsed = :dp"
-                                " WHERE id = :id AND date_parsed IS NULL",
-                                upd,
-                            )
-                        except Exception as exc:
-                            logging.debug(
-                                f"date_parsed backfill: could not update {table}"
-                                f" id={upd['id']}: {exc}"
-                            )
-                    log(
-                        "info", "System",
-                        f"Backfilled date_parsed for {len(updates)} row(s) in {table}", "",
-                    )
-
-                offset += _BATCH
-                if len(rows) < _BATCH:
-                    break  # last batch - no more rows
+                        execute(
+                            f"UPDATE {table} SET date_parsed = :dp WHERE id = :id AND date_parsed IS NULL",
+                            {"dp": parsed, "id": row["id"]},
+                        )
+                        updated += 1
+            if updated:
+                log("info", "System", f"Backfilled date_parsed for {updated} row(s) in {table}", "")
         except Exception as exc:
-            logging.warning(f"date_parsed backfill: unexpected error for {table}: {exc}")
+            logging.warning(f"date_parsed backfill failed for {table}: {exc}")
 
 
 def _migrate_oauth_client_secrets():
@@ -362,73 +380,44 @@ def _migrate_oauth_client_secrets():
     not decrypt (for example after a key change) are left untouched so they
     are not encrypted a second time.
     """
-    from .utils.crypto import decrypt_password, encrypt_password
-
     migrated = 0
-    offset = 0
-    while True:
-        try:
-            rows = query(
-                "SELECT id, oauth_client_secret FROM fetch_accounts"
-                " WHERE oauth_client_secret IS NOT NULL AND oauth_client_secret <> ''"
-                f" ORDER BY id LIMIT {_OAUTH_SECRET_MIGRATION_BATCH} OFFSET {offset}",
-                {},
-            ).mappings().all()
-        except Exception as exc:
-            logging.warning(f"oauth_client_secret migration: could not query fetch_accounts: {exc}")
-            return
-
-        if not rows:
-            break
-
-        for row in rows:
-            value = row["oauth_client_secret"]
-            try:
-                decrypt_password(value)
-                continue  # already encrypted with the current key
-            except Exception:
-                pass
-
-            if value.startswith("gAAAAA"):
-                logging.warning(
-                    f"oauth_client_secret migration: skipping row id={row['id']} "
-                    "because it looks encrypted but cannot be decrypted with IMAP_PASSWORD_KEY"
-                )
-                continue
-
-            try:
-                encrypted = encrypt_password(value)
-                execute(
-                    "UPDATE fetch_accounts SET oauth_client_secret = :encrypted"
-                    " WHERE id = :id AND oauth_client_secret = :old",
-                    {"encrypted": encrypted, "id": row["id"], "old": value},
-                )
-                migrated += 1
-            except Exception as exc:
-                logging.warning(
-                    f"oauth_client_secret migration: could not encrypt row id={row['id']}: {exc}"
-                )
-
-        offset += _OAUTH_SECRET_MIGRATION_BATCH
-        if len(rows) < _OAUTH_SECRET_MIGRATION_BATCH:
-            break
+    try:
+        for rows in _iter_batches(
+            "SELECT id, oauth_client_secret FROM fetch_accounts"
+            " WHERE oauth_client_secret IS NOT NULL AND oauth_client_secret <> '' AND id > :last_id"
+            " ORDER BY id LIMIT :batch",
+            _OAUTH_SECRET_MIGRATION_BATCH,
+        ):
+            migrated += sum(_encrypt_legacy_secret(row["id"], row["oauth_client_secret"]) for row in rows)
+    except Exception as exc:
+        logging.warning(f"oauth_client_secret migration: could not query fetch_accounts: {exc}")
 
     if migrated:
         log("info", "System", f"Encrypted {migrated} legacy OAuth client secret row(s)", "")
 
 
-# ---------------------------------------------------------
-# Startup / Shutdown Logging
-# ---------------------------------------------------------
-@app.on_event("startup")
-async def startup_event():
-    log("info", "System", "Daygle Mail Archiver API started", "")
-    # Run the date_parsed backfill and OAuth secret migration in threads so they do
-    # not block request handling. Errors are logged inside each function; we
-    # intentionally don't await the tasks so startup completes immediately.
-    asyncio.create_task(asyncio.to_thread(_backfill_date_parsed))
-    asyncio.create_task(asyncio.to_thread(_migrate_oauth_client_secrets))
+def _encrypt_legacy_secret(account_id: int, value: str) -> bool:
+    """Encrypt one stored secret if it is plaintext; return whether it changed."""
+    try:
+        decrypt_password(value)
+        return False  # already encrypted with the current key
+    except Exception:
+        pass
 
-@app.on_event("shutdown")
-async def shutdown_event():
-    log("info", "System", "Daygle Mail Archiver API shutting down", "")
+    if value.startswith("gAAAAA"):
+        logging.warning(
+            f"oauth_client_secret migration: skipping row id={account_id} "
+            "because it looks encrypted but cannot be decrypted with IMAP_PASSWORD_KEY"
+        )
+        return False
+
+    try:
+        execute(
+            "UPDATE fetch_accounts SET oauth_client_secret = :encrypted"
+            " WHERE id = :id AND oauth_client_secret = :old",
+            {"encrypted": encrypt_password(value), "id": account_id, "old": value},
+        )
+        return True
+    except Exception as exc:
+        logging.warning(f"oauth_client_secret migration: could not encrypt row id={account_id}: {exc}")
+        return False

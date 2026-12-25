@@ -27,7 +27,7 @@ os.environ.setdefault("IMAP_PASSWORD_KEY", Fernet.generate_key().decode())
 os.environ.setdefault("SESSION_SECRET", "test-secret")
 
 from src.utils import permissions as perm  # noqa: E402
-from src.utils.db import MaterializedResult  # noqa: E402
+from shared.db import MaterializedResult  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Fake data (mirrors db/schema.sql seed)

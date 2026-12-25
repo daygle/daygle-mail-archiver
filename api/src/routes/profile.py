@@ -1,6 +1,5 @@
 from fastapi import APIRouter, Request, Form, Body
 from fastapi.responses import JSONResponse, RedirectResponse
-import bcrypt
 import re
 import pytz
 
@@ -8,23 +7,18 @@ from ..utils.db import query, execute
 from ..utils.logger import log
 from ..utils.templates import templates
 from ..utils.permissions import PermissionChecker, require_permission, PERMISSIONS
-from ..utils.i18n import get_gettext, request_gettext
+from ..utils.i18n import request_gettext
 from ..utils.timezone import format_datetime, get_display_prefs, invalidate_display_prefs
 from ..utils.table_prefs import get_hidden_columns, save_hidden_columns, HIDEABLE_COLUMNS
+from ..utils.passwords import hash_password, meets_password_policy, verify_password
+from ..utils.web import flash, SUPPORTED_LANGUAGES
 
 router = APIRouter()
 
 ALLOWED_DATE_FORMATS = ("%d/%m/%Y", "%Y-%m-%d", "%m/%d/%Y", "%d %b %Y", "%B %d, %Y")
 ALLOWED_TIME_FORMATS = ("%H:%M", "%H:%M:%S", "%I:%M %p", "%I:%M:%S %p")
 ALLOWED_THEMES = ("system", "light", "dark")
-ALLOWED_LANGUAGES = ("en", "es", "fr", "de", "zh")
 _KNOWN_TIMEZONES = frozenset(pytz.all_timezones)
-
-
-def flash(request: Request, message, category: str = "info"):
-    request.session["flash"] = (
-        message if isinstance(message, dict) else {"message": message, "type": category}
-    )
 
 
 # ---------------------------------------------------------
@@ -133,7 +127,6 @@ def change_password(
     request: Request,
     _=require_permission(PERMISSIONS["manage_own_profile"]),
     current_password: str = Form(...),
-
     new_password: str = Form(...),
     confirm_password: str = Form(...)
 ):
@@ -153,7 +146,7 @@ def change_password(
 
     # Verify current password
     try:
-        if not bcrypt.checkpw(current_password.encode("utf-8"), user["password_hash"].encode("utf-8")):
+        if not verify_password(current_password, user["password_hash"]):
             log("warning", "Security", f"User '{username}' failed password change - incorrect current password")
             flash(request, _("Current password is incorrect."), "error")
             return RedirectResponse("/change-password", status_code=303)
@@ -167,17 +160,12 @@ def change_password(
         flash(request, _("New passwords do not match."), "error")
         return RedirectResponse("/change-password", status_code=303)
 
-    if (
-        len(new_password) < 8
-        or not re.search(r"[a-z]", new_password)
-        or not re.search(r"[A-Z]", new_password)
-        or not re.search(r"[0-9]", new_password)
-    ):
+    if not meets_password_policy(new_password):
         flash(request, _("Password must include upper, lower, number and be 8+ chars."), "error")
         return RedirectResponse("/change-password", status_code=303)
 
     try:
-        hash_pw = bcrypt.hashpw(new_password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+        hash_pw = hash_password(new_password)
         result = execute("""
             UPDATE users
             SET password_hash = :h, session_version = session_version + 1
@@ -238,7 +226,7 @@ def update_info(
     user_id = request.session["user_id"]
     username = request.session.get("username", "unknown")
 
-    # Validate email
+    email = email.strip()
     if email and not re.match(r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$", email):
         flash(request, _("Invalid email format."), "error")
         return RedirectResponse("/profile", status_code=303)
@@ -252,7 +240,7 @@ def update_info(
 
         new_fn = first_name.strip() or None
         new_ln = last_name.strip() or None
-        new_e = email.strip() or None
+        new_e = email or None
 
         if (
             current
@@ -296,15 +284,18 @@ def user_settings_form(
         WHERE id = :id
     """, {"id": user_id}).mappings().first()
 
-    # Defaults
-    current_page_size = user["page_size"] if user else 50
-    current_date_format = user["date_format"] if user else "%d/%m/%Y"
-    current_time_format = user["time_format"] if user else "%H:%M"
+    if not user:
+        request.session.clear()
+        return RedirectResponse("/login", status_code=303)
+
+    current_page_size = user["page_size"]
+    current_date_format = user["date_format"]
+    current_time_format = user["time_format"]
     current_timezone = user["timezone"] or "Australia/Melbourne"
-    current_theme = user.get("theme_preference") or "system"
+    current_theme = user["theme_preference"] or "system"
     current_email_notifications = user["email_notifications"]
-    current_avatar_color = user.get("avatar_color") or "#007bff"
-    current_language = user.get("language") or "en"
+    current_avatar_color = user["avatar_color"] or "#007bff"
+    current_language = user["language"] or "en"
 
     # Sync session
     request.session["page_size"] = current_page_size
@@ -317,9 +308,6 @@ def user_settings_form(
 
     msg = request.session.pop("flash", None)
 
-    lang = request.session.get('language', 'en') if "session" in request.scope else 'en'
-    _ = get_gettext(lang)
-
     return templates.TemplateResponse("user-settings.html", {
         "request": request,
         "flash": msg,
@@ -330,8 +318,7 @@ def user_settings_form(
         "theme": current_theme,
         "avatar_color": current_avatar_color,
         "email_notifications": current_email_notifications,
-        "language": current_language,
-        "gettext": _
+        "language": current_language
     })
 
 
@@ -374,7 +361,7 @@ def update_user_settings(
     if not re.match(r"^#[0-9a-fA-F]{6}$", avatar_color or ""):
         flash(request, "Invalid avatar color selected.", "error")
         return RedirectResponse("/user-settings", status_code=303)
-    if language not in ALLOWED_LANGUAGES:
+    if language not in SUPPORTED_LANGUAGES:
         flash(request, "Invalid language selected.", "error")
         return RedirectResponse("/user-settings", status_code=303)
 

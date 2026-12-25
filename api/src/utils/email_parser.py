@@ -1,8 +1,32 @@
+import base64
 import gzip
+import re
 from email import message_from_bytes
 from email.message import Message
-import hashlib
-import base64
+from urllib.parse import unquote
+
+from shared.email_headers import decode_header
+from shared.signature import compute_signature
+
+__all__ = [
+    "attachment_data", "compute_signature", "decode_header", "decompress",
+    "get_attachment_parts", "parse_email",
+]
+
+# Larger inline images are not embedded in the rendered HTML.
+_MAX_EMBEDDED_IMAGE_SIZE = 1024 * 1024
+
+# File signatures used for inline images sent as application/octet-stream.
+_IMAGE_SIGNATURES = (
+    (b"\xff\xd8\xff", "image/jpeg"),
+    (b"\x89PNG\r\n\x1a\n", "image/png"),
+    (b"GIF87a", "image/gif"),
+    (b"GIF89a", "image/gif"),
+    (b"BM", "image/bmp"),
+)
+
+_CID_REFERENCE = re.compile(r"""cid:\s*<?([^"'\s<>)]+)>?""", re.IGNORECASE)
+
 
 def _decode_payload(part) -> str:
     """Decode a MIME text part, falling back to UTF-8 for unknown charsets."""
@@ -13,156 +37,106 @@ def _decode_payload(part) -> str:
     except (LookupError, UnicodeError):
         return payload.decode("utf-8", errors="replace")
 
+
 def decompress(raw: bytes, compressed: bool) -> bytes:
     # Handle memoryview objects from database
     if isinstance(raw, memoryview):
         raw = raw.tobytes()
     return gzip.decompress(raw) if compressed else raw
 
-def parse_email(raw: bytes):
-    msg: Message = message_from_bytes(raw)
 
-    def extract_body(m: Message):
-        text = ""
-        html = ""
-        embedded_images = {}
-        attachments = []
-
-        if m.is_multipart():
-            for part in m.walk():
-                ctype = part.get_content_type()
-                disp = str(part.get("Content-Disposition") or "").lower()
-                original_cid = part.get("Content-ID", "")
-
-                # Handle embedded images
-                if ctype.startswith("image/"):
-                    # Check if this image has a Content-ID
-                    if original_cid:
-                        try:
-                            image_data = part.get_payload(decode=True)
-                            if image_data and len(image_data) < 1024 * 1024:  # Skip images larger than 1MB
-                                # Create data URL for the image
-                                encoded = base64.b64encode(image_data).decode('ascii')
-                                data_url = f"data:{ctype};base64,{encoded}"
-                                
-                                # Store with cleaned content_id as key
-                                cleaned_cid = original_cid.strip("<>")
-                                if '@' in cleaned_cid:
-                                    cleaned_cid = cleaned_cid.split('@')[0]
-                                embedded_images[cleaned_cid] = data_url
-                                
-                                # Also store with original content_id variations for replacement
-                                embedded_images[original_cid] = data_url
-                                embedded_images[original_cid.strip("<>")] = data_url
-                        except Exception:
-                            pass
-                        continue
-                # Also check for application/octet-stream with Content-ID (potential embedded images)
-                elif ctype == "application/octet-stream" and original_cid:
-                    try:
-                        image_data = part.get_payload(decode=True)
-                        if image_data and len(image_data) < 1024 * 1024:
-                            # Try to detect if it's actually an image by checking the first few bytes
-                            if len(image_data) > 4:
-                                # Check for common image signatures
-                                if image_data.startswith(b'\xff\xd8\xff'):  # JPEG
-                                    img_ctype = "image/jpeg"
-                                elif image_data.startswith(b'\x89PNG\r\n\x1a\n'):  # PNG
-                                    img_ctype = "image/png"
-                                elif image_data.startswith(b'GIF87a') or image_data.startswith(b'GIF89a'):  # GIF
-                                    img_ctype = "image/gif"
-                                elif image_data.startswith(b'BM'):  # BMP
-                                    img_ctype = "image/bmp"
-                                else:
-                                    img_ctype = None
-                                
-                                if img_ctype:
-                                    encoded = base64.b64encode(image_data).decode('ascii')
-                                    data_url = f"data:{img_ctype};base64,{encoded}"
-                                    
-                                    cleaned_cid = original_cid.strip("<>")
-                                    if '@' in cleaned_cid:
-                                        cleaned_cid = cleaned_cid.split('@')[0]
-                                    embedded_images[cleaned_cid] = data_url
-                                    embedded_images[original_cid] = data_url
-                                    embedded_images[original_cid.strip("<>")] = data_url
-                    except Exception:
-                        pass
-                    # If no Content-ID, check if it's referenced in HTML (this is less reliable)
-                    # For now, we'll skip images without Content-ID
-
-                if "attachment" in disp:
-                    filename = part.get_filename() or ""
-                    attachments.append({
-                        "filename": filename,
-                        "content_type": ctype,
-                        "size": len(part.get_payload(decode=True) or b""),
-                    })
-                    continue
-
-                if ctype == "text/plain":
-                    text += _decode_payload(part)
-                elif ctype == "text/html":
-                    html += _decode_payload(part)
-        else:
-            ctype = m.get_content_type()
-            if ctype == "text/plain":
-                text = _decode_payload(m)
-            elif ctype == "text/html":
-                html = _decode_payload(m)
-
-        # Replace cid: references with data URLs
-        if html and embedded_images:
-            import re
-            for cid_key, data_url in embedded_images.items():
-                # Use regex to replace various cid: formats more flexibly
-                # Escape special regex characters in cid_key
-                escaped_cid = re.escape(cid_key)
-                
-                # Replace cid: followed by the content-id in various formats
-                patterns = [
-                    r'cid:\s*' + escaped_cid,  # cid: followed by cid_key (possibly with spaces)
-                    r'cid:\s*<[^>]*' + re.escape(cid_key.split('@')[0]) + r'[^>]*>',  # cid:<...localpart...>
-                ]
-                
-                for pattern in patterns:
-                    html = re.sub(pattern, data_url, html, flags=re.IGNORECASE)
-            
+def _is_attachment(message: Message, part: Message) -> bool:
+    """Whether ``part`` is a downloadable attachment of ``message``."""
+    if part is message or part.get_content_maintype() == "multipart":
+        return False
+    return str(part.get("Content-Disposition") or "").strip().lower().startswith("attachment")
 
 
-        return {"text": text, "html": html, "embedded_images": embedded_images, "attachments": attachments}
+def attachment_data(part: Message) -> bytes:
+    """Return the decoded content of an attachment part."""
+    if part.is_multipart():  # an attached email (message/rfc822)
+        return b"".join(attached.as_bytes() for attached in part.get_payload())
+    return part.get_payload(decode=True) or b""
 
+
+def _embedded_image(part: Message):
+    """Return ``(content_id, data_url)`` for an inline image, or None."""
+    content_id = str(part.get("Content-ID") or "").strip().strip("<>").strip()
+    content_type = part.get_content_type()
+    if not content_id or not (content_type.startswith("image/") or content_type == "application/octet-stream"):
+        return None
+
+    data = part.get_payload(decode=True)
+    if not data or len(data) >= _MAX_EMBEDDED_IMAGE_SIZE:
+        return None
+    if content_type == "application/octet-stream":
+        content_type = next((kind for magic, kind in _IMAGE_SIGNATURES if data.startswith(magic)), None)
+        if content_type is None:
+            return None
+    return content_id.lower(), f"data:{content_type};base64,{base64.b64encode(data).decode('ascii')}"
+
+
+def _embed_images(html: str, images: dict) -> str:
+    """Replace ``cid:`` references with the data URL of the matching image."""
+    # Some mail clients reference only the part before the "@".
+    by_local_part = {content_id.split("@")[0]: url for content_id, url in images.items()}
+
+    def replace(match):
+        content_id = unquote(match.group(1)).lower()
+        return images.get(content_id) or by_local_part.get(content_id.split("@")[0]) or match.group(0)
+
+    return _CID_REFERENCE.sub(replace, html)
+
+
+def _extract_body(message: Message) -> dict:
+    text = ""
+    html = ""
+    images = {}
+    attachments = []
+
+    for part in message.walk():
+        content_type = part.get_content_type()
+        image = _embedded_image(part)
+        if image:
+            images[image[0]] = image[1]
+
+        # Listed in the order of get_attachment_parts(), because the download
+        # link addresses an attachment by its position. The body of a
+        # single-part message is always shown.
+        if _is_attachment(message, part):
+            attachments.append({
+                "filename": decode_header(part.get_filename()),
+                "content_type": content_type,
+                "size": len(attachment_data(part)),
+            })
+        elif content_type == "text/plain":
+            text += _decode_payload(part)
+        elif content_type == "text/html":
+            html += _decode_payload(part)
+
+    if html and images:
+        html = _embed_images(html, images)
+    return {"text": text, "html": html, "embedded_images": images, "attachments": attachments}
+
+
+def parse_email(raw: bytes) -> dict:
+    """Parse a raw email into decoded ``headers`` and ``body`` dictionaries."""
+    message = message_from_bytes(raw)
     headers = {
-        "subject": msg.get("Subject", ""),
-        "from": msg.get("From", ""),
-        "to": msg.get("To", ""),
-        "cc": msg.get("Cc", ""),
-        "date": msg.get("Date", ""),
-        "message_id": msg.get("Message-ID", ""),
+        "subject": message.get("Subject"),
+        "from": message.get("From"),
+        "to": message.get("To"),
+        "cc": message.get("Cc"),
+        "date": message.get("Date"),
+        "message_id": message.get("Message-ID"),
     }
-
     return {
-        "headers": headers,
-        "body": extract_body(msg),
+        "headers": {name: decode_header(value) for name, value in headers.items()},
+        "body": _extract_body(message),
     }
 
 
-def get_attachment_parts(raw: bytes):
-    """Return a list of MIME parts that are email attachments (Content-Disposition: attachment)."""
-    msg = message_from_bytes(raw)
-    parts = []
-    if msg.is_multipart():
-        for part in msg.walk():
-            disp = str(part.get("Content-Disposition") or "").lower()
-            if "attachment" in disp:
-                parts.append(part)
-    return parts
-
-
-def compute_signature(raw: bytes) -> str:
-    """Compute SHA256 hex signature of the raw email bytes."""
-    if raw is None:
-        return ""
-    h = hashlib.sha256()
-    h.update(raw)
-    return h.hexdigest()
+def get_attachment_parts(raw: bytes) -> list:
+    """Return the MIME parts that are attachments, in message order."""
+    message = message_from_bytes(raw)
+    return [part for part in message.walk() if _is_attachment(message, part)]

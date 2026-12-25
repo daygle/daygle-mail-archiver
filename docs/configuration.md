@@ -56,6 +56,17 @@ allowed_origins = https://archive.example.com
 
 Register the redirect URI displayed in the Fetch Account edit form with Google or Microsoft. The account ID is part of the callback path. The registered URI must match the generated scheme, host, port, and path exactly.
 
+## Mail server certificates
+
+IMAP connections verify the server certificate, for both SSL and STARTTLS. If your mail server uses a private or self-signed certificate, mount its CA certificate into the `api` and `worker` containers and point `SSL_CERT_FILE` at a bundle that contains it. The bundle replaces the system's list for these connections, so include the public CAs too if you also fetch from public providers:
+
+```yaml
+    environment:
+      SSL_CERT_FILE: /certs/ca-bundle.pem
+    volumes:
+      - ./certs:/certs:ro
+```
+
 ## Backups and updates
 
 Backups include a PostgreSQL dump and `daygle_mail_archiver.conf`, which means they contain email data, database credentials, and encryption keys. Restrict access and test restores on a non-production system.
@@ -65,6 +76,8 @@ Backups include a PostgreSQL dump and `daygle_mail_archiver.conf`, which means t
 ./backup_restore.sh list
 ./backup_restore.sh restore <backup_file.tar.gz>
 ```
+
+A restore loads the dump into a new database first and replaces the current one only when that succeeds, so it temporarily needs disk space for both. The API and worker are stopped during the swap and started again afterwards.
 
 The update script does not create a database backup automatically. It runs `git add -A` and may create local Git commits while preserving the working state, so ensure private configuration and secrets are ignored before running it. Back up first:
 

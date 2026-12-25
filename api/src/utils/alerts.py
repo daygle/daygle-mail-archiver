@@ -4,7 +4,7 @@ Alert system for managing system notifications and email alerts
 from typing import List, Optional
 from .db import query, execute
 from .logger import log
-from .email import send_alert_email
+from .email import get_smtp_config, send_alert_email
 
 
 def create_alert(
@@ -49,12 +49,6 @@ def create_alert(
             log("error", "Alert", f"Failed to check alert trigger settings for '{trigger_key}': {str(e)}", "")
             # If we can't check the trigger, use the provided alert_type
 
-    # Check if the alert type is globally enabled
-    # Note: Global alert type filtering is now handled by trigger enable/disable
-    # if not _is_alert_type_enabled(actual_alert_type):
-    #     log("info", "Alert", f"Alert type '{actual_alert_type}' is globally disabled, skipping alert creation", "")
-    #     return 0
-
     try:
         result = execute("""
             INSERT INTO alerts (alert_type, title, message, details)
@@ -71,8 +65,6 @@ def create_alert(
 
         log(actual_alert_type, "Alert", f"Alert created: {title}", f"ID: {alert_id}")
 
-        # Send email if requested and alert type is enabled
-        # Note: Global alert type filtering is now handled by trigger enable/disable
         if send_email:
             _send_alert_email(alert_id, actual_alert_type, title, message)
 
@@ -142,21 +134,11 @@ def acknowledge_all_alerts(user_id: int) -> int:
     Returns:
         int: Number of alerts acknowledged
     """
-    try:
-        result = execute("""
-            UPDATE alerts
-            SET acknowledged = TRUE, acknowledged_at = NOW(), acknowledged_by = :user_id
-            WHERE acknowledged = FALSE
-        """, {"user_id": user_id})
-
-        count = result.rowcount
-        if count > 0:
-            log("info", "Alert", f"All {count} unacknowledged alert(s) acknowledged by user {user_id}", "")
-        return count
-
-    except Exception as e:
-        log("error", "Alert", f"Failed to acknowledge all alerts: {str(e)}", "")
-        return 0
+    return execute("""
+        UPDATE alerts
+        SET acknowledged = TRUE, acknowledged_at = NOW(), acknowledged_by = :user_id
+        WHERE acknowledged = FALSE
+    """, {"user_id": user_id}).rowcount
 
 
 def acknowledge_alert(alert_id: int, user_id: int) -> bool:
@@ -168,25 +150,14 @@ def acknowledge_alert(alert_id: int, user_id: int) -> bool:
         user_id: ID of the user acknowledging the alert
 
     Returns:
-        bool: True if successful
+        bool: False if it does not exist or was already acknowledged
     """
-    try:
-        result = execute("""
-            UPDATE alerts
-            SET acknowledged = TRUE, acknowledged_at = NOW(), acknowledged_by = :user_id
-            WHERE id = :alert_id AND acknowledged = FALSE
-        """, {"alert_id": alert_id, "user_id": user_id})
-
-        if result.rowcount > 0:
-            log("info", "Alert", f"Alert {alert_id} acknowledged by user {user_id}", "")
-            return True
-        else:
-            log("warning", "Alert", f"Alert {alert_id} not found or already acknowledged", "")
-            return False
-
-    except Exception as e:
-        log("error", "Alert", f"Failed to acknowledge alert {alert_id}: {str(e)}", "")
-        return False
+    result = execute("""
+        UPDATE alerts
+        SET acknowledged = TRUE, acknowledged_at = NOW(), acknowledged_by = :user_id
+        WHERE id = :alert_id AND acknowledged = FALSE
+    """, {"alert_id": alert_id, "user_id": user_id})
+    return result.rowcount > 0
 
 
 def get_unacknowledged_count() -> int:
@@ -215,15 +186,12 @@ def _send_alert_email(alert_id: int, alert_type: str, title: str, message: str) 
         message: Alert message
     """
     try:
-        # Note: Global alert type filtering is now handled by trigger enable/disable
-        # First check if the alert type is globally enabled
-        # if not _is_alert_type_enabled(alert_type):
-        #     log("info", "Alert", f"Alert type '{alert_type}' is globally disabled, skipping email for alert {alert_id}", "")
-        #     return
+        if not get_smtp_config()["enabled"]:
+            return
 
         # Get admin users with email addresses and email notifications enabled
         admin_users = query("""
-            SELECT u.email
+            SELECT DISTINCT u.email
             FROM users u
             JOIN user_roles ur ON ur.user_id = u.id
             JOIN role_permissions rp ON rp.role_id = ur.role_id

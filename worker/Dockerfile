@@ -1,7 +1,7 @@
 # To pin to a specific base image digest, replace the FROM lines with a digest-pinned reference,
-# for example: `FROM python:3.12-slim-bookworm@sha256:<digest>`.
-# Locally you can fetch the digest with `docker pull python:3.12-slim-bookworm` then
-# `docker inspect --format='{{index .RepoDigests 0}}' python:3.12-slim-bookworm`.
+# for example: `FROM python:3.15-slim-bookworm@sha256:<digest>`.
+# Locally you can fetch the digest with `docker pull python:3.15-slim-bookworm` then
+# `docker inspect --format='{{index .RepoDigests 0}}' python:3.15-slim-bookworm`.
 FROM python:3.15-slim-bookworm AS builder
 
 WORKDIR /app
@@ -43,7 +43,8 @@ COPY src/ /app/
 RUN useradd -u 1001 -m -s /usr/sbin/nologin workeruser && chown -R workeruser:workeruser /app
 USER workeruser
 
+# The slim image has no `ps`, so read the main process from /proc instead
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD ["sh", "-c", "ps aux | grep -v grep | grep worker.py >/dev/null"]
+    CMD ["grep", "-qa", "worker.py", "/proc/1/cmdline"]
 
 CMD ["python", "worker.py"]

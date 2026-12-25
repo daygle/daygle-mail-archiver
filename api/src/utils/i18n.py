@@ -67,7 +67,7 @@ def get_gettext(lang='en'):
     """Return a gettext function for `lang`.
 
     Loads compiled `.mo` files from the project's `api/locales` directory.
-    Falls back to a small hardcoded dictionary if loading fails. Results are
+    Falls back to the untranslated text if loading fails. Results are
     cached per language so requests do not re-read `.mo` files from disk.
     """
     return _load_gettext(lang, str(Path.cwd()))

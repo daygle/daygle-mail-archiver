@@ -31,29 +31,10 @@ class O365Client:
     def get_delta_link(self) -> Optional[str]:
         """Get the delta link to persist for the next incremental sync.
 
-        Prefers the delta link captured from the most recently walked delta
-        session (it continues exactly where that sync left off); otherwise
-        bootstraps a fresh delta session.
+        It continues the session walked by the last fetch, so mail that arrived
+        while messages were being processed is included next time.
         """
-        if self._last_delta_link:
-            return self._last_delta_link
-        try:
-            params = {
-                "$select": "id,receivedDateTime",
-                "$top": 1
-            }
-            response = requests.get(
-                f"{self.base_url}/mailFolders/inbox/messages/delta",
-                headers=self.headers,
-                params=params,
-                timeout=30
-            )
-            response.raise_for_status()
-            data = response.json()
-            self._last_delta_link = data.get("@odata.deltaLink")
-            return self._last_delta_link
-        except Exception:
-            return None
+        return self._last_delta_link
 
     def list_delta(self, delta_link: str) -> List[Dict]:
         """Get messages changed since delta link (follows @odata.nextLink pages).
@@ -74,49 +55,34 @@ class O365Client:
                 # continues the session; remember it for get_delta_link().
                 self._last_delta_link = data.get("@odata.deltaLink") or delta_link
         return messages
+
     def fetch_new_emails(self, last_delta_link: Optional[str] = None) -> List[str]:
         """
         Fetch new email IDs using delta query.
         Returns list of email IDs to process.
         """
-        email_ids = []
-
         if last_delta_link:
             # Use delta sync for incremental fetch
-            stale = False
             try:
-                messages = self.list_delta(last_delta_link)
+                return self._message_ids(self.list_delta(last_delta_link))
             except requests.exceptions.HTTPError as e:
                 # Delta links expire; fall back to a full sync so mail keeps flowing.
-                if e.response is not None and e.response.status_code in (404, 410):
-                    stale = True
-                else:
+                if e.response is None or e.response.status_code not in (404, 410):
                     raise
-            if not stale:
-                for msg in messages:
-                    # Delta may include deletions, check if message exists
-                    if "id" in msg and "@removed" not in msg:
-                        email_ids.append(msg["id"])
-                return email_ids
-            # expired/stale delta link -> fall through to a full sync below
 
         # Full sync: walk a fresh delta session. Unlike $skip/$top pagination
         # this is O(changes), has no 5000-message skip limit (which would stall
         # accounts with larger inboxes), and yields the next delta link for free.
-        url = f"{self.base_url}/mailFolders/inbox/messages/delta?$select=id&$top=100"
-        while url:
-            response = requests.get(url, headers=self.headers, timeout=30)
-            response.raise_for_status()
-            data = response.json()
-            for msg in data.get("value", []):
-                # Delta may include deletions, check if message exists
-                if "id" in msg and "@removed" not in msg:
-                    email_ids.append(msg["id"])
-            url = data.get("@odata.nextLink")
-            if not url:
-                self._last_delta_link = data.get("@odata.deltaLink")
+        return self._message_ids(
+            self.list_delta(f"{self.base_url}/mailFolders/inbox/messages/delta?$select=id&$top=100")
+        )
 
-        return email_ids
+    @staticmethod
+    def _message_ids(messages: List[Dict]) -> List[str]:
+        """Unique ids of the messages that still exist (delta also lists removals)."""
+        return list(dict.fromkeys(
+            msg["id"] for msg in messages if "id" in msg and "@removed" not in msg
+        ))
 
     def delete_message(self, email_id: str) -> bool:
         """Delete a message"""

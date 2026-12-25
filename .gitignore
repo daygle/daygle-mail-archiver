@@ -43,13 +43,7 @@ backups/
 *.backup_*
 daygle_mail_archiver.conf.backup_*
 
-## update_diffs removed
-
-# Python bytecode & caches
-*.pyc
-*.pyo
-*.pyd
-__pycache__/
+# Python caches
 .pycache/
 
 # Testing & coverage

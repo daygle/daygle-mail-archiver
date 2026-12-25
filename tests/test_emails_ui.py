@@ -30,6 +30,7 @@ os.environ.setdefault("IMAP_PASSWORD_KEY", Fernet.generate_key().decode())
 os.environ.setdefault("SESSION_SECRET", "test-secret")
 
 from src.routes import emails as emails_mod  # noqa: E402
+from shared.imap import quote_mailbox  # noqa: E402
 from src.utils import clamav_scanner as api_scanner_mod  # noqa: E402
 from src.utils import table_prefs as table_prefs_mod  # noqa: E402
 from shared.clamav import CLAMAV_SOCKET_TIMEOUT  # noqa: E402
@@ -77,10 +78,10 @@ def _grant(monkeypatch, perms):
 # ---------------------------------------------------------------------------
 
 def test_quote_imap_folder():
-    assert emails_mod._quote_imap_folder("INBOX") == "INBOX"
-    assert emails_mod._quote_imap_folder("Sent Items") == '"Sent Items"'
-    assert emails_mod._quote_imap_folder('Say "Hi"') == r'"Say \"Hi\""'
-    assert emails_mod._quote_imap_folder("Tab\tHere") == '"Tab\tHere"'
+    assert quote_mailbox("INBOX") == "INBOX"
+    assert quote_mailbox("Sent Items") == '"Sent Items"'
+    assert quote_mailbox('Say "Hi"') == r'"Say \"Hi\""'
+    assert quote_mailbox("Tab\tHere") == '"Tab\tHere"'
 
 
 # ---------------------------------------------------------------------------

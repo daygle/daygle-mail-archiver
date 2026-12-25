@@ -1,16 +1,19 @@
 """OAuth2 routes for Gmail and Office 365 integration"""
 import secrets
+import urllib.parse
+from dataclasses import dataclass
+
+import requests
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
-import urllib.parse
-import requests
-from datetime import datetime, timezone, timedelta
 
-from ..utils.db import query, execute
+from ..utils.db import query
 from ..utils.logger import log
-from ..utils.crypto import encrypt_password, decrypt_oauth_secret
+from ..utils.crypto import decrypt_oauth_secret
 from ..utils.config import get_config
+from ..utils.oauth_helpers import TOKEN_URLS, store_tokens
 from ..utils.permissions import PermissionChecker, PERMISSIONS
+from ..utils.web import flash, require_login
 
 router = APIRouter()
 
@@ -21,8 +24,36 @@ GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.modify"
 O365_SCOPE = "https://graph.microsoft.com/Mail.ReadWrite offline_access"
 
 
-def require_login(request: Request):
-    return "user_id" in request.session
+@dataclass(frozen=True)
+class _Provider:
+    key: str
+    label: str
+    authorize_url: str
+    token_url: str
+    scope: str
+    authorize_params: dict
+    token_params: dict
+
+
+_GMAIL = _Provider(
+    key="gmail",
+    label="Gmail",
+    authorize_url="https://accounts.google.com/o/oauth2/v2/auth",
+    token_url=TOKEN_URLS["gmail"],
+    scope=GMAIL_SCOPE,
+    # Google only returns a refresh token for offline access with fresh consent.
+    authorize_params={"access_type": "offline", "prompt": "consent"},
+    token_params={},
+)
+_O365 = _Provider(
+    key="o365",
+    label="Office 365",
+    authorize_url="https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+    token_url=TOKEN_URLS["o365"],
+    scope=O365_SCOPE,
+    authorize_params={"response_mode": "query"},
+    token_params={"scope": O365_SCOPE},
+)
 
 
 def _has_manage_fetch_accounts(request: Request) -> bool:
@@ -60,279 +91,128 @@ def _verify_oauth_state(request: Request, provider: str, account_id: int, state)
     return bool(expected and state and secrets.compare_digest(expected, state))
 
 
-@router.get("/oauth/gmail/start/{account_id}")
-def gmail_oauth_start(request: Request, account_id: int):
-    """Initiate Gmail OAuth flow"""
+def _denied(request: Request, action: str):
+    """Redirect response when the user may not run OAuth flows, else ``None``."""
     if not require_login(request):
         return RedirectResponse("/login", status_code=303)
     if not _has_manage_fetch_accounts(request):
-        log("warning", "OAuth", f"Unauthorized OAuth access attempt by user_id={request.session.get('user_id')}")
+        log("warning", "OAuth", f"Unauthorized OAuth {action} attempt by user_id={request.session.get('user_id')}")
         return RedirectResponse("/dashboard", status_code=303)
-    
-    # Get account details
-    account = query(
+    return None
+
+
+def _back_to_accounts(request: Request, message: str, category: str = "error") -> RedirectResponse:
+    flash(request, message, category)
+    return RedirectResponse("/fetch-accounts", status_code=303)
+
+
+def _load_credentials(account_id: int):
+    return query(
         "SELECT oauth_client_id, oauth_client_secret FROM fetch_accounts WHERE id = :id",
         {"id": account_id}
     ).mappings().first()
-    
+
+
+def _start(request: Request, provider: _Provider, account_id: int) -> RedirectResponse:
+    """Send the user to the provider's consent page."""
+    denied = _denied(request, "access")
+    if denied:
+        return denied
+
+    account = _load_credentials(account_id)
     if not account or not account["oauth_client_id"] or not account["oauth_client_secret"]:
-        request.session["flash"] = "OAuth Client ID and Secret must be configured for this account"
-        return RedirectResponse("/fetch-accounts", status_code=303)
-    
+        return _back_to_accounts(request, "OAuth Client ID and Secret must be configured for this account")
+
     username = request.session.get("username", "unknown")
-    log("info", "OAuth", f"User '{username}' initiated Gmail OAuth for account {account_id}", "")
-    
-    # Build OAuth URL
-    redirect_uri = _build_redirect_uri(request, "gmail", account_id)
-    state = _new_oauth_state(request, "gmail", account_id)
+    log("info", "OAuth", f"User '{username}' initiated {provider.label} OAuth for account {account_id}", "")
+
     params = {
         "client_id": account["oauth_client_id"],
-        "redirect_uri": redirect_uri,
+        "redirect_uri": _build_redirect_uri(request, provider.key, account_id),
         "response_type": "code",
-        "scope": GMAIL_SCOPE,
-        "access_type": "offline",
-        "prompt": "consent",
-        "state": state,
+        "scope": provider.scope,
+        "state": _new_oauth_state(request, provider.key, account_id),
+        **provider.authorize_params,
     }
-    
-    auth_url = "https://accounts.google.com/o/oauth2/v2/auth?" + urllib.parse.urlencode(params)
-    return RedirectResponse(auth_url)
+    return RedirectResponse(f"{provider.authorize_url}?{urllib.parse.urlencode(params)}")
+
+
+def _finish(request: Request, provider: _Provider, account_id: int, code, error, state) -> RedirectResponse:
+    """Redeem the authorisation code and store the account's tokens."""
+    denied = _denied(request, "callback")
+    if denied:
+        return denied
+
+    # Verify state first (and always clear it) so forged callbacks and provider
+    # error responses cannot bypass CSRF protection.
+    if not _verify_oauth_state(request, provider.key, account_id, state):
+        log("warning", "OAuth", f"OAuth state mismatch for {provider.label} account {account_id}")
+        return _back_to_accounts(
+            request, "OAuth authorisation failed: state verification failed. Please try again."
+        )
+    if error:
+        return _back_to_accounts(request, f"OAuth error: {error}")
+    if not code:
+        return _back_to_accounts(request, "No authorisation code received")
+
+    account = _load_credentials(account_id)
+    if not account:
+        return _back_to_accounts(request, "Account not found")
+
+    data = {
+        "code": code,
+        "client_id": account["oauth_client_id"],
+        "client_secret": decrypt_oauth_secret(account["oauth_client_secret"]),
+        "redirect_uri": _build_redirect_uri(request, provider.key, account_id),
+        "grant_type": "authorization_code",
+        **provider.token_params,
+    }
+
+    try:
+        response = requests.post(provider.token_url, data=data, timeout=30)
+        response.raise_for_status()
+        token_data = response.json()
+
+        access_token = token_data.get("access_token")
+        if not access_token:
+            raise ValueError(f"No access token received from {provider.label}")
+        store_tokens(
+            account_id, access_token, token_data.get("expires_in", 3600), token_data.get("refresh_token"),
+        )
+    except requests.exceptions.Timeout:
+        log("error", "OAuth", f"{provider.label} OAuth timeout for account {account_id}", "")
+        return _back_to_accounts(request, "OAuth request timed out. Please try again.")
+    except requests.exceptions.RequestException as e:
+        log("error", "OAuth", f"{provider.label} OAuth request failed for account {account_id}: {str(e)}", "")
+        return _back_to_accounts(request, "OAuth request failed. Please check your credentials and try again.")
+    except Exception as e:
+        log("error", "OAuth", f"{provider.label} OAuth error for account {account_id}: {str(e)}", "")
+        return _back_to_accounts(request, "OAuth authorisation failed. Please try again.")
+
+    username = request.session.get("username", "unknown")
+    log("info", "OAuth", f"User '{username}' successfully completed {provider.label} OAuth for account {account_id}", "")
+    return _back_to_accounts(request, f"{provider.label} OAuth authorisation successful!", "success")
+
+
+@router.get("/oauth/gmail/start/{account_id}")
+def gmail_oauth_start(request: Request, account_id: int):
+    """Initiate Gmail OAuth flow"""
+    return _start(request, _GMAIL, account_id)
 
 
 @router.get("/oauth/gmail/callback/{account_id}")
 def gmail_oauth_callback(request: Request, account_id: int, code: str = None, error: str = None, state: str = None):
     """Handle Gmail OAuth callback"""
-    if not require_login(request):
-        return RedirectResponse("/login", status_code=303)
-    if not _has_manage_fetch_accounts(request):
-        log("warning", "OAuth", f"Unauthorized OAuth callback attempt by user_id={request.session.get('user_id')}")
-        return RedirectResponse("/dashboard", status_code=303)
-    
-    # Verify state first (and always clear it) so forged callbacks and provider
-    # error responses cannot bypass CSRF protection.
-    if not _verify_oauth_state(request, "gmail", account_id, state):
-        log("warning", "OAuth", f"OAuth state mismatch for Gmail account {account_id}")
-        request.session["flash"] = "OAuth authorisation failed: state verification failed. Please try again."
-        return RedirectResponse("/fetch-accounts", status_code=303)
-
-    if error:
-        request.session["flash"] = f"OAuth error: {error}"
-        return RedirectResponse("/fetch-accounts", status_code=303)
-    
-    if not code:
-        request.session["flash"] = "No authorisation code received"
-        return RedirectResponse("/fetch-accounts", status_code=303)
-    
-    # Get account details
-    account = query(
-        "SELECT oauth_client_id, oauth_client_secret FROM fetch_accounts WHERE id = :id",
-        {"id": account_id}
-    ).mappings().first()
-    
-    if not account:
-        request.session["flash"] = "Account not found"
-        return RedirectResponse("/fetch-accounts", status_code=303)
-    
-    # Exchange code for tokens
-    token_url = "https://oauth2.googleapis.com/token"
-    redirect_uri = _build_redirect_uri(request, "gmail", account_id)
-    data = {
-        "code": code,
-        "client_id": account["oauth_client_id"],
-        "client_secret": decrypt_oauth_secret(account["oauth_client_secret"]),
-        "redirect_uri": str(redirect_uri),
-        "grant_type": "authorization_code"
-    }
-    
-    try:
-        response = requests.post(token_url, data=data, timeout=30)
-        response.raise_for_status()
-        token_data = response.json()
-        
-        access_token = token_data.get("access_token")
-        refresh_token = token_data.get("refresh_token")
-        
-        if not access_token:
-            raise ValueError("No access token received from Google")
-        
-        expires_in = token_data.get("expires_in", 3600)
-        expiry = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
-        
-        # Encrypt tokens before storing
-        encrypted_access = encrypt_password(access_token)
-        encrypted_refresh = encrypt_password(refresh_token) if refresh_token else None
-        
-        # Store tokens
-        execute(
-            """
-            UPDATE fetch_accounts
-            SET oauth_access_token = :access_token,
-                oauth_refresh_token = :refresh_token,
-                oauth_token_expiry = :expiry
-            WHERE id = :id
-            """,
-            {
-                "access_token": encrypted_access,
-                "refresh_token": encrypted_refresh,
-                "expiry": expiry,
-                "id": account_id
-            }
-        )
-        
-        username = request.session.get("username", "unknown")
-        log("info", "OAuth", f"User '{username}' successfully completed Gmail OAuth for account {account_id}", "")
-        
-        request.session["flash"] = "Gmail OAuth authorisation successful!"
-        return RedirectResponse("/fetch-accounts", status_code=303)
-        
-    except requests.exceptions.Timeout:
-        log("error", "OAuth", f"Gmail OAuth timeout for account {account_id}", "")
-        request.session["flash"] = "OAuth request timed out. Please try again."
-        return RedirectResponse("/fetch-accounts", status_code=303)
-    except requests.exceptions.RequestException as e:
-        log("error", "OAuth", f"Gmail OAuth request failed for account {account_id}: {str(e)}", "")
-        request.session["flash"] = "OAuth request failed. Please check your credentials and try again."
-        return RedirectResponse("/fetch-accounts", status_code=303)
-    except Exception as e:
-        log("error", "OAuth", f"Gmail OAuth error for account {account_id}: {str(e)}", "")
-        request.session["flash"] = "OAuth authorisation failed. Please try again."
-        return RedirectResponse("/fetch-accounts", status_code=303)
+    return _finish(request, _GMAIL, account_id, code, error, state)
 
 
 @router.get("/oauth/o365/start/{account_id}")
 def o365_oauth_start(request: Request, account_id: int):
     """Initiate Office 365 OAuth flow"""
-    if not require_login(request):
-        return RedirectResponse("/login", status_code=303)
-    if not _has_manage_fetch_accounts(request):
-        log("warning", "OAuth", f"Unauthorized OAuth access attempt by user_id={request.session.get('user_id')}")
-        return RedirectResponse("/dashboard", status_code=303)
-    
-    # Get account details
-    account = query(
-        "SELECT oauth_client_id, oauth_client_secret FROM fetch_accounts WHERE id = :id",
-        {"id": account_id}
-    ).mappings().first()
-    
-    if not account or not account["oauth_client_id"] or not account["oauth_client_secret"]:
-        request.session["flash"] = "OAuth Client ID and Secret must be configured for this account"
-        return RedirectResponse("/fetch-accounts", status_code=303)
-    
-    username = request.session.get("username", "unknown")
-    log("info", "OAuth", f"User '{username}' initiated Office 365 OAuth for account {account_id}", "")
-    
-    # Build OAuth URL
-    redirect_uri = _build_redirect_uri(request, "o365", account_id)
-    state = _new_oauth_state(request, "o365", account_id)
-    params = {
-        "client_id": account["oauth_client_id"],
-        "redirect_uri": redirect_uri,
-        "response_type": "code",
-        "scope": O365_SCOPE,
-        "response_mode": "query",
-        "state": state,
-    }
-    
-    auth_url = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?" + urllib.parse.urlencode(params)
-    return RedirectResponse(auth_url)
+    return _start(request, _O365, account_id)
 
 
 @router.get("/oauth/o365/callback/{account_id}")
 def o365_oauth_callback(request: Request, account_id: int, code: str = None, error: str = None, state: str = None):
     """Handle Office 365 OAuth callback"""
-    if not require_login(request):
-        return RedirectResponse("/login", status_code=303)
-    if not _has_manage_fetch_accounts(request):
-        log("warning", "OAuth", f"Unauthorized OAuth callback attempt by user_id={request.session.get('user_id')}")
-        return RedirectResponse("/dashboard", status_code=303)
-    
-    # Verify state first (and always clear it) so forged callbacks and provider
-    # error responses cannot bypass CSRF protection.
-    if not _verify_oauth_state(request, "o365", account_id, state):
-        log("warning", "OAuth", f"OAuth state mismatch for Office 365 account {account_id}")
-        request.session["flash"] = "OAuth authorisation failed: state verification failed. Please try again."
-        return RedirectResponse("/fetch-accounts", status_code=303)
-
-    if error:
-        request.session["flash"] = f"OAuth error: {error}"
-        return RedirectResponse("/fetch-accounts", status_code=303)
-    
-    if not code:
-        request.session["flash"] = "No authorisation code received"
-        return RedirectResponse("/fetch-accounts", status_code=303)
-    
-    # Get account details
-    account = query(
-        "SELECT oauth_client_id, oauth_client_secret FROM fetch_accounts WHERE id = :id",
-        {"id": account_id}
-    ).mappings().first()
-    
-    if not account:
-        request.session["flash"] = "Account not found"
-        return RedirectResponse("/fetch-accounts", status_code=303)
-    
-    # Exchange code for tokens
-    token_url = "https://login.microsoftonline.com/common/oauth2/v2.0/token"
-    redirect_uri = _build_redirect_uri(request, "o365", account_id)
-    data = {
-        "code": code,
-        "client_id": account["oauth_client_id"],
-        "client_secret": decrypt_oauth_secret(account["oauth_client_secret"]),
-        "redirect_uri": str(redirect_uri),
-        "grant_type": "authorization_code",
-        "scope": O365_SCOPE
-    }
-    
-    try:
-        response = requests.post(token_url, data=data, timeout=30)
-        response.raise_for_status()
-        token_data = response.json()
-        
-        access_token = token_data.get("access_token")
-        refresh_token = token_data.get("refresh_token")
-        
-        if not access_token:
-            raise ValueError("No access token received from Microsoft")
-        
-        expires_in = token_data.get("expires_in", 3600)
-        expiry = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
-        
-        # Encrypt tokens before storing
-        encrypted_access = encrypt_password(access_token)
-        encrypted_refresh = encrypt_password(refresh_token) if refresh_token else None
-        
-        # Store tokens
-        execute(
-            """
-            UPDATE fetch_accounts
-            SET oauth_access_token = :access_token,
-                oauth_refresh_token = :refresh_token,
-                oauth_token_expiry = :expiry
-            WHERE id = :id
-            """,
-            {
-                "access_token": encrypted_access,
-                "refresh_token": encrypted_refresh,
-                "expiry": expiry,
-                "id": account_id
-            }
-        )
-        
-        username = request.session.get("username", "unknown")
-        log("info", "OAuth", f"User '{username}' successfully completed Office 365 OAuth for account {account_id}", "")
-        
-        request.session["flash"] = "Office 365 OAuth authorisation successful!"
-        return RedirectResponse("/fetch-accounts", status_code=303)
-        
-    except requests.exceptions.Timeout:
-        log("error", "OAuth", f"Office 365 OAuth timeout for account {account_id}", "")
-        request.session["flash"] = "OAuth request timed out. Please try again."
-        return RedirectResponse("/fetch-accounts", status_code=303)
-    except requests.exceptions.RequestException as e:
-        log("error", "OAuth", f"Office 365 OAuth request failed for account {account_id}: {str(e)}", "")
-        request.session["flash"] = "OAuth request failed. Please check your credentials and try again."
-        return RedirectResponse("/fetch-accounts", status_code=303)
-    except Exception as e:
-        log("error", "OAuth", f"Office 365 OAuth error for account {account_id}: {str(e)}", "")
-        request.session["flash"] = "OAuth authorisation failed. Please try again."
-        return RedirectResponse("/fetch-accounts", status_code=303)
+    return _finish(request, _O365, account_id, code, error, state)

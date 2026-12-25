@@ -4,7 +4,6 @@ import os
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 import requests
@@ -129,6 +128,9 @@ class _FailedScanScanner:
     def requires_scan(self):
         return True
 
+    def exceeds_scan_limit(self, raw):
+        return False
+
     def scan(self, raw):
         return False, None, None, False
 
@@ -229,3 +231,61 @@ def test_worker_refresh_sends_decrypted_oauth_client_secret(monkeypatch, legacy_
 
     assert token == "new-access-token"
     assert captured["data"]["client_secret"] == client_secret
+
+
+class _FakeImap:
+    def __init__(self, messages, broken=()):
+        self.messages = messages
+        self.broken = broken
+
+    def select(self, mailbox, readonly=False):
+        return "OK", [b""]
+
+    def uid(self, command, *args):
+        if command == "SEARCH":
+            return "OK", [" ".join(map(str, self.messages)).encode()]
+        uid = int(args[0])
+        if uid in self.broken:
+            return "NO", [None]
+        return "OK", [(b"1 (RFC822)", b"raw"), b")"]
+
+
+def test_unreadable_message_keeps_earlier_progress_and_is_not_skipped(monkeypatch):
+    stored, saved = [], []
+    monkeypatch.setattr(worker, "get_last_uid", lambda *a: 0)
+    monkeypatch.setattr(worker, "set_last_uid", lambda account_id, folder, uid: saved.append(uid))
+    monkeypatch.setattr(worker, "store_email", lambda source, folder, uid, raw: stored.append(uid))
+
+    failure = worker._sync_imap_folder(_FakeImap([3, 1, 2], broken={3}), {"id": 1, "name": "a"}, "INBOX")
+
+    assert stored == [1, 2]
+    assert saved == [2]
+    assert "UID 3" in failure
+
+
+def test_oversize_message_is_archived_unscanned(monkeypatch):
+    inserted = []
+
+    class Scanner:
+        def requires_scan(self):
+            return True
+
+        def scan(self, raw):
+            return False, None, None, False
+
+        def exceeds_scan_limit(self, raw):
+            return True
+
+    monkeypatch.setattr(worker, "get_clamav_scanner", lambda: Scanner())
+    monkeypatch.setattr(worker, "log_error", lambda *a, **k: None)
+    monkeypatch.setattr(worker, "create_alert", lambda *a, **k: None)
+    monkeypatch.setattr(worker, "query", lambda *a, **k: _Row({}))
+    monkeypatch.setattr(worker, "execute", lambda sql, params=None: inserted.append(params))
+
+    assert worker.store_email("a", "INBOX", 1, b"Subject: big\r\n\r\nbody") is True
+    assert inserted[-1]["virus_scanned"] is False
+
+
+def test_certificate_errors_are_not_retried():
+    assert not worker._is_transient_network_error(worker.ssl.SSLCertVerificationError("self-signed"))
+    assert worker._is_transient_network_error(ConnectionResetError())

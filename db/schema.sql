@@ -53,7 +53,7 @@ USING GIN (
 );
 
 -- Index for date range queries and filtering
-CREATE INDEX IF NOT EXISTS emails_source_idx ON emails(source);
+CREATE INDEX IF NOT EXISTS emails_created_at_idx ON emails(created_at DESC);
 CREATE INDEX IF NOT EXISTS emails_sender_idx ON emails(sender);
 CREATE INDEX IF NOT EXISTS emails_virus_detected_idx ON emails(virus_detected) WHERE virus_detected = TRUE;
 
@@ -205,9 +205,26 @@ CREATE TABLE IF NOT EXISTS user_roles (
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     role_id INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
     assigned_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    assigned_by INTEGER REFERENCES users(id), -- Who assigned this role
+    assigned_by INTEGER REFERENCES users(id) ON DELETE SET NULL, -- Who assigned this role
     PRIMARY KEY (user_id, role_id)
 );
+
+-- Existing deployments: without ON DELETE SET NULL, a user who ever assigned a
+-- role to someone else cannot be deleted.
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'user_roles'::regclass
+          AND conname = 'user_roles_assigned_by_fkey'
+          AND confdeltype <> 'n'
+    ) THEN
+        ALTER TABLE user_roles
+            DROP CONSTRAINT user_roles_assigned_by_fkey,
+            ADD CONSTRAINT user_roles_assigned_by_fkey
+                FOREIGN KEY (assigned_by) REFERENCES users(id) ON DELETE SET NULL;
+    END IF;
+END $$;
 
 -- ----------------------------
 -- settings
@@ -300,6 +317,9 @@ CREATE INDEX IF NOT EXISTS quarantined_emails_quarantined_at_idx ON quarantined_
 -- required on fresh installs as well as upgrades from older schemas.
 ALTER TABLE emails
     ADD COLUMN IF NOT EXISTS quarantine_id INTEGER REFERENCES quarantined_emails(id) ON DELETE SET NULL;
+
+-- Lets ON DELETE SET NULL find the referencing row without scanning every email
+CREATE INDEX IF NOT EXISTS emails_quarantine_id_idx ON emails(quarantine_id) WHERE quarantine_id IS NOT NULL;
 
 -- A message may only have one quarantine record for its source/folder/UID.
 -- Keep the oldest record when upgrading databases that accumulated duplicates
@@ -406,9 +426,6 @@ CREATE TABLE IF NOT EXISTS dashboard_preferences (
     UNIQUE (user_id, widget_id)
 );
 
--- Index for quick lookups by user
-CREATE INDEX IF NOT EXISTS dashboard_preferences_user_idx ON dashboard_preferences(user_id);
-
 -- ----------------------------
 -- user_widget_settings
 -- Stores user widget configuration settings (e.g., days range for charts)
@@ -419,9 +436,6 @@ CREATE TABLE IF NOT EXISTS user_widget_settings (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- Index for quick lookups by user
-CREATE INDEX IF NOT EXISTS user_widget_settings_user_idx ON user_widget_settings(user_id);
-
 -- ----------------------------
 -- user_table_prefs
 -- Per-user table column visibility (which columns are hidden on which page)
@@ -431,9 +445,6 @@ CREATE TABLE IF NOT EXISTS user_table_prefs (
     hidden_columns JSONB NOT NULL DEFAULT '{}',
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-
--- Index for quick lookups by user
-CREATE INDEX IF NOT EXISTS user_table_prefs_user_idx ON user_table_prefs(user_id);
 
 -- ----------------------------
 -- alerts
@@ -494,7 +505,6 @@ END $$;
 
 -- Index for quick lookups
 CREATE INDEX IF NOT EXISTS alert_triggers_enabled_idx ON alert_triggers(enabled);
-CREATE INDEX IF NOT EXISTS alert_triggers_key_idx ON alert_triggers(trigger_key);
 
 -- Insert default alert triggers
 INSERT INTO alert_triggers (trigger_key, name, description, alert_type, enabled) VALUES
@@ -518,6 +528,16 @@ ON CONFLICT (trigger_key) DO UPDATE SET
     description = EXCLUDED.description;
 -- NOTE: alert_type and enabled are intentionally NOT overwritten on conflict so
 -- re-applying the schema preserves administrator customisations.
+
+-- ----------------------------
+-- Indexes from earlier versions that duplicated a primary key or unique constraint
+-- ----------------------------
+DROP INDEX IF EXISTS
+    emails_source_idx,
+    dashboard_preferences_user_idx,
+    user_widget_settings_user_idx,
+    user_table_prefs_user_idx,
+    alert_triggers_key_idx;
 
 -- ----------------------------
 -- Default Permissions

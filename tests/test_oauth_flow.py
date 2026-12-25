@@ -20,6 +20,8 @@ os.environ.setdefault("IMAP_PASSWORD_KEY", Fernet.generate_key().decode())
 os.environ.setdefault("SESSION_SECRET", "test-secret")
 
 from src.routes import oauth  # noqa: E402
+from src.utils import oauth_helpers  # noqa: E402
+from src.utils.crypto import encrypt_password  # noqa: E402
 
 
 class FakeRequest:
@@ -126,9 +128,8 @@ def test_o365_callback_exchange_requests_write_scope(monkeypatch):
             return _Mappings()
 
     monkeypatch.setattr(oauth, "query", lambda sql, params=None: _Result())
-    monkeypatch.setattr(oauth, "execute", lambda sql, params=None: None)
+    monkeypatch.setattr(oauth, "store_tokens", lambda *args: None)
     monkeypatch.setattr(oauth, "log", lambda *args, **kwargs: None)
-    monkeypatch.setattr(oauth, "encrypt_password", lambda s: f"enc:{s}")
     monkeypatch.setattr(oauth, "_build_redirect_uri", lambda req, prov, aid: "http://api:8000/oauth/o365/callback/5")
 
     def fake_post(url, data=None, timeout=None):
@@ -192,7 +193,7 @@ def test_gmail_callback_sends_decrypted_client_secret(monkeypatch):
         "_load_user_permissions",
         lambda self: ["manage_fetch_accounts"],
     )
-    encrypted_secret = oauth.encrypt_password("real-client-secret")
+    encrypted_secret = encrypt_password("real-client-secret")
     captured = {}
 
     class _Mappings:
@@ -204,7 +205,7 @@ def test_gmail_callback_sends_decrypted_client_secret(monkeypatch):
             return _Mappings()
 
     monkeypatch.setattr(oauth, "query", lambda sql, params=None: _Result())
-    monkeypatch.setattr(oauth, "execute", lambda sql, params=None: None)
+    monkeypatch.setattr(oauth, "store_tokens", lambda *args: None)
     monkeypatch.setattr(oauth, "log", lambda *args, **kwargs: None)
     monkeypatch.setattr(oauth, "_build_redirect_uri", lambda req, prov, aid: "http://api:8000/oauth/gmail/callback/5")
 
@@ -222,3 +223,36 @@ def test_gmail_callback_sends_decrypted_client_secret(monkeypatch):
 
     assert resp.status_code == 303
     assert captured["data"]["client_secret"] == "real-client-secret"
+
+
+def test_reauthorising_without_a_new_refresh_token_keeps_the_stored_one(monkeypatch):
+    """Google omits refresh_token on some re-authorisations; NULLing the stored
+    one would silently stop the account when the access token expires."""
+    captured = {}
+    monkeypatch.setattr(
+        oauth_helpers, "execute", lambda sql, params=None: captured.update(sql=sql, params=params)
+    )
+
+    oauth_helpers.store_tokens(5, "access", 3600, None)
+
+    assert "COALESCE(:refresh_token, oauth_refresh_token)" in captured["sql"]
+    assert captured["params"]["refresh_token"] is None
+
+
+def test_failed_refresh_is_not_repeated(monkeypatch):
+    posts = []
+    account = {
+        "oauth_client_id": "id",
+        "oauth_client_secret": encrypt_password("secret"),
+        "oauth_refresh_token": encrypt_password("revoked"),
+    }
+    result = SimpleNamespace(mappings=lambda: SimpleNamespace(first=lambda: account))
+    monkeypatch.setattr(oauth_helpers, "query", lambda sql, params=None: result)
+    monkeypatch.setattr(
+        oauth_helpers.requests,
+        "post",
+        lambda *args, **kwargs: posts.append(kwargs) or SimpleNamespace(status_code=400, text="invalid_grant"),
+    )
+
+    assert oauth_helpers.refresh_o365_token(5) is None
+    assert len(posts) == 1

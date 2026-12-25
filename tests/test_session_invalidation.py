@@ -151,6 +151,7 @@ def test_admin_password_reset_bumps_target_session_version(monkeypatch):
     monkeypatch.setattr(users_mod, "query", fake_query)
     monkeypatch.setattr(users_mod, "transaction", fake_transaction)
     monkeypatch.setattr(users_mod, "log", lambda *args, **kwargs: None)
+    monkeypatch.setattr(users_mod, "check_privileged_user_target", lambda request, user_id: None)
     monkeypatch.setattr(users_mod, "request_gettext", lambda request: lambda text: text)
 
     request = _request({"user_id": 1, "username": "admin", "session_version": 0})

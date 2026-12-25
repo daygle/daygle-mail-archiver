@@ -35,6 +35,7 @@ os.environ.setdefault("IMAP_PASSWORD_KEY", Fernet.generate_key().decode())
 os.environ.setdefault("SESSION_SECRET", "test-secret")
 
 from src.routes import quarantine as quarantine_mod  # noqa: E402
+from src.utils import deletion as deletion_mod  # noqa: E402
 from src.utils import email_parser as email_parser_mod  # noqa: E402
 from src.utils.email_parser import compute_signature  # noqa: E402
 from src.utils.permissions import PermissionChecker  # noqa: E402
@@ -400,78 +401,110 @@ def test_list_quarantine_short_circuits_no_signature_rows(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# _delete_quarantined_from_mail_server_and_db: negative UID / folder quoting
+# delete_from_mail_server_and_db: negative UIDs, connections, partial failure
 # ---------------------------------------------------------------------------
 
-def test_delete_quarantined_negative_uid_is_db_only(monkeypatch):
-    deleted = []
-    monkeypatch.setattr(quarantine_mod, "execute", lambda *a, **k: None)
+IMAP_ACCOUNT = {
+    "name": "acct", "host": "h", "port": 993, "username": "u", "password_encrypted": "p",
+    "use_ssl": True, "require_starttls": False, "account_type": "imap",
+}
+
+
+class FakeIMAP:
+    """Records commands; folders in ``broken`` cannot be selected."""
+
+    def __init__(self, broken=()):
+        self.calls = []
+        self.broken = broken
+
+    def capability(self):
+        return "OK", [b"IMAP4REV1 UIDPLUS"]
+
+    def select(self, folder):
+        self.calls.append(("SELECT", folder))
+        return ("NO" if folder in self.broken else "OK"), [None]
+
+    def uid(self, *args):
+        self.calls.append(args)
+        return "OK", [None]
+
+    def logout(self):
+        self.calls.append(("LOGOUT",))
+
+
+def _setup_deletion(monkeypatch, rows, conn=None):
+    deleted, connections = [], []
 
     def fake_query(sql, params=None):
         if "DELETE FROM quarantined_emails" in sql:
-            deleted.append(sql)
-            return FakeResult([])
-        if "FROM quarantined_emails" in sql and "WHERE id" in sql:
-            return FakeResult([{"id": 3, "original_source": "acct",
-                                "original_folder": "INBOX", "original_uid": -5}])
+            deleted.extend(params["ids"])
+            return FakeResult([{"id": i} for i in params["ids"]])
+        if "FROM quarantined_emails" in sql:
+            return FakeResult([row for row in rows if row["id"] in params["ids"]])
         if "FROM fetch_accounts" in sql:
-            return FakeResult([{"name": "acct", "host": "h", "port": 993,
-                                "username": "u", "password_encrypted": "p",
-                                "use_ssl": True, "require_starttls": False,
-                                "account_type": "imap"}])
+            return FakeResult([IMAP_ACCOUNT])
         raise AssertionError(f"Unexpected query: {str(sql)[:120]}")
 
-    monkeypatch.setattr(quarantine_mod, "query", fake_query)
-    monkeypatch.setattr(quarantine_mod, "IMAP4_SSL", _boom("IMAP4_SSL"))
+    def fake_connect(*args, **kwargs):
+        assert conn is not None, "no IMAP connection expected"
+        connections.append(args)
+        return conn
 
-    count, errors = quarantine_mod._delete_quarantined_from_mail_server_and_db([3])
+    monkeypatch.setattr(deletion_mod, "query", fake_query)
+    monkeypatch.setattr(deletion_mod, "execute", lambda *a, **k: None)
+    monkeypatch.setattr(deletion_mod, "decrypt_password", lambda *a, **k: "pw")
+    monkeypatch.setattr(deletion_mod.imap, "connect", fake_connect)
+    return deleted, connections
+
+
+def _delete(ids):
+    return deletion_mod.delete_from_mail_server_and_db(deletion_mod.QUARANTINE, ids)
+
+
+def test_delete_quarantined_negative_uid_is_db_only(monkeypatch):
+    rows = [{"id": 3, "source": "acct", "folder": "INBOX", "uid": -5}]
+    deleted, _ = _setup_deletion(monkeypatch, rows)
+
+    count, errors = _delete([3])
     assert count == 1
-    assert len(deleted) == 1
+    assert deleted == [3]
     assert any("no mail server copy" in e for e in errors)
 
 
-def test_delete_quarantined_quotes_imap_folder(monkeypatch):
-    monkeypatch.setattr(quarantine_mod, "execute", lambda *a, **k: None)
-    calls = []
+def test_delete_quarantined_uses_one_connection_and_quotes_folders(monkeypatch):
+    rows = [
+        {"id": 4, "source": "acct", "folder": "Sent Items", "uid": 9},
+        {"id": 5, "source": "acct", "folder": "Sent Items", "uid": 10},
+        {"id": 6, "source": "acct", "folder": "INBOX", "uid": 9},
+    ]
+    conn = FakeIMAP()
+    deleted, connections = _setup_deletion(monkeypatch, rows, conn)
 
-    def fake_query(sql, params=None):
-        if "FROM quarantined_emails" in sql and "WHERE id" in sql:
-            return FakeResult([{"id": 4, "original_source": "acct",
-                                "original_folder": "Sent Items", "original_uid": 9}])
-        if "FROM fetch_accounts" in sql:
-            return FakeResult([{"name": "acct", "host": "h", "port": 993,
-                                "username": "u", "password_encrypted": "p",
-                                "use_ssl": True, "require_starttls": False,
-                                "account_type": "imap"}])
-        if "DELETE FROM quarantined_emails" in sql:
-            return FakeResult([])
-        raise AssertionError(f"Unexpected query: {str(sql)[:120]}")
+    count, errors = _delete([4, 5, 6])
+    assert (count, errors) == (3, [])
+    assert deleted == [4, 5, 6]
+    assert len(connections) == 1
+    assert conn.calls == [
+        ("SELECT", '"Sent Items"'),
+        ("STORE", "9,10", "+FLAGS", r"(\Deleted)"),
+        ("EXPUNGE", "9,10"),
+        ("SELECT", "INBOX"),
+        ("STORE", "9", "+FLAGS", r"(\Deleted)"),
+        ("EXPUNGE", "9"),
+        ("LOGOUT",),
+    ]
 
-    class FakeIMAP:
-        def __init__(self, *a, **k):
-            pass
 
-        def login(self, *a, **k):
-            return ("OK",)
+def test_delete_quarantined_keeps_records_the_server_refused(monkeypatch):
+    """A folder that cannot be opened must not lead to deleting from another one."""
+    rows = [
+        {"id": 4, "source": "acct", "folder": "Gone", "uid": 9},
+        {"id": 5, "source": "acct", "folder": "INBOX", "uid": 10},
+    ]
+    deleted, _ = _setup_deletion(monkeypatch, rows, FakeIMAP(broken=("Gone",)))
 
-        def select(self, folder):
-            calls.append(folder)
-            return ("OK", None)
-
-        def uid(self, *a, **k):
-            return ("OK", None)
-
-        def expunge(self):
-            return ("OK", None)
-
-        def logout(self):
-            return ("OK",)
-
-    monkeypatch.setattr(quarantine_mod, "query", fake_query)
-    monkeypatch.setattr(quarantine_mod, "IMAP4_SSL", FakeIMAP)
-    monkeypatch.setattr(quarantine_mod, "decrypt_password", lambda *a, **k: "pw")
-
-    count, errors = quarantine_mod._delete_quarantined_from_mail_server_and_db([4])
+    count, errors = _delete([4, 5, 99])
     assert count == 1
-    assert errors == []
-    assert calls == ['"Sent Items"']  # quoted for IMAP
+    assert deleted == [5]
+    assert any("Quarantined email 4" in e for e in errors)
+    assert any("99 not found" in e for e in errors)

@@ -124,9 +124,10 @@ def test_av_stats_uses_log_derived_rejected_counts(monkeypatch):
 
     def handler(sql, params):
         if "rejected due to virus" in sql:
-            return FakeResult([{"rejected_date": date(2026, 1, 1), "c": 3}])
-        if "total_clean" in sql:
-            return FakeResult([{"total_clean": 15, "total_quarantined": 3}])
+            return FakeResult([
+                {"rejected_date": date(2026, 1, 1), "c": 3},
+                {"rejected_date": date(2026, 1, 3), "c": 1},  # nothing was archived that day
+            ])
         if "clean_count" in sql:
             return FakeResult(_av_rows())
         # av_stats_report resolves the user timezone once per request, which
@@ -153,8 +154,10 @@ def test_av_stats_uses_log_derived_rejected_counts(monkeypatch):
         _req(user_id=1), start_date="2026-01-01", end_date="2026-01-31"
     )
 
-    assert payload["rejected_emails"] == 3
-    assert payload["rejected_counts"] == [3, 0]
+    assert payload["rejected_emails"] == 4
+    assert payload["labels"] == ["01/01/2026", "02/01/2026", "03/01/2026"]
+    assert payload["clean_counts"] == [10, 5, 0]
+    assert payload["rejected_counts"] == [3, 0, 1]
     assert payload["clean_emails"] == 15
     assert payload["quarantined_emails"] == 3
 
@@ -182,12 +185,15 @@ def test_email_volume_buckets_in_user_timezone(monkeypatch):
         _req(user_id=1), start_date="2026-01-15", end_date="2026-01-15"
     )
 
-    # The SQL must mark the naive UTC column and express it in the user's tz
-    # before truncating, and pass the resolved timezone as a bind parameter.
-    assert "AT TIME ZONE 'UTC'" in captured["sql"]
-    assert "AT TIME ZONE :tz" in captured["sql"]
+    # The TIMESTAMPTZ column must be expressed in the user's tz exactly once
+    # before truncating; converting to UTC first would invert the offset.
+    assert "created_at AT TIME ZONE :tz" in captured["sql"]
+    assert "AT TIME ZONE 'UTC'" not in captured["sql"]
     assert "DATE(created_at)" not in captured["sql"]
     assert captured["params"]["tz"] == "America/Los_Angeles"
+    # The selected day is a day in the user's timezone (UTC-8), end exclusive.
+    assert captured["params"]["start_date"].isoformat() == "2026-01-15T00:00:00-08:00"
+    assert captured["params"]["end_date"].isoformat() == "2026-01-16T00:00:00-08:00"
 
 
 def test_email_volume_labels_are_bucket_starts_not_converted_boundaries(monkeypatch):

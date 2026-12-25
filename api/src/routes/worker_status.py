@@ -11,20 +11,17 @@ from ..utils.logger import log
 from ..utils.templates import templates
 from ..utils.timezone import format_datetime, get_display_prefs
 from ..utils.permissions import require_permission, PERMISSIONS
-from ..utils.clamav_scanner import CLAMAV_SOCKET_TIMEOUT
+from ..utils.web import require_login
 
 router = APIRouter()
 
 # Constants for health check thresholds
 DEFAULT_POLL_INTERVAL = 300  # 5 minutes in seconds
 HEARTBEAT_MULTIPLIER = 3  # Consider stale if no heartbeat in 3x poll interval
+CLAMAV_STATUS_TIMEOUT = 5  # Seconds; scans need far longer, a page load should not
 
 _api_start_time: datetime = datetime.now(timezone.utc)
 _PACKAGE_NAME = "daygle-mail-archiver"
-
-
-def require_login(request: Request):
-    return "user_id" in request.session
 
 
 def get_api_status() -> dict:
@@ -91,7 +88,7 @@ def get_clamav_status() -> dict:
 
     try:
         scanner = pyclamd.ClamdNetworkSocket(
-            host=host, port=port, timeout=CLAMAV_SOCKET_TIMEOUT
+            host=host, port=port, timeout=CLAMAV_STATUS_TIMEOUT
         )
         if scanner.ping():
             try:

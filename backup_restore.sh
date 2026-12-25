@@ -5,7 +5,7 @@
 # ============================================
 # This script provides backup and restore functionality for the entire
 # Daygle Mail Archiver system, including both the PostgreSQL database
-# and environment configuration (.env file with encryption keys).
+# and the configuration file (daygle_mail_archiver.conf with encryption keys).
 #
 # Usage:
 #   ./backup_restore.sh backup
@@ -63,45 +63,50 @@ check_docker_compose() {
 # Function to check if containers are running
 check_containers() {
     cd "$ROOT_DIR"
-    if ! $DOCKER_COMPOSE ps | grep -q "daygle-mail-archiver-database"; then
+    if ! grep -q "daygle-mail-archiver-database" <<< "$($DOCKER_COMPOSE ps)"; then
         log_error "Daygle Mail Archiver containers are not running"
         log_info "Please start the system with: $DOCKER_COMPOSE up -d"
         exit 1
     fi
 }
 
-# Function to load configuration file
+# Print one option from the [database] section of an INI file
+read_db_option() {
+    awk -v wanted="$2" '
+        /^\[/ { in_section = ($0 ~ /^\[database\]/); next }
+        in_section && match($0, /=/) {
+            key = substr($0, 1, RSTART - 1)
+            value = substr($0, RSTART + 1)   # the value itself may contain "="
+            gsub(/^[ \t]+|[ \t\r]+$/, "", key)
+            gsub(/^[ \t]+|[ \t\r]+$/, "", value)
+            if (key == wanted) { print value; exit }
+        }
+    ' "$1"
+}
+
+# Function to load the database settings from a configuration file
 load_config() {
-    # Load from daygle_mail_archiver.conf file
-    if [ -f "$ROOT_DIR/daygle_mail_archiver.conf" ]; then
-        log_info "Loading configuration from daygle_mail_archiver.conf file..."
-        # Parse daygle_mail_archiver.conf file (INI format) to extract database credentials
-        if grep -q "^\[database\]" "$ROOT_DIR/daygle_mail_archiver.conf"; then
-            # Parse database section values (handles section at any position in file)
-            DB_NAME=$(awk -F '=' '/^\[database\]/,0 {if ($1 ~ /^[ \t]*name[ \t]*$/) {gsub(/^[ \t]+|[ \t]+$/, "", $2); print $2; exit}}' "$ROOT_DIR/daygle_mail_archiver.conf")
-            DB_USER=$(awk -F '=' '/^\[database\]/,0 {if ($1 ~ /^[ \t]*user[ \t]*$/) {gsub(/^[ \t]+|[ \t]+$/, "", $2); print $2; exit}}' "$ROOT_DIR/daygle_mail_archiver.conf")
-            DB_PASS=$(awk -F '=' '/^\[database\]/,0 {if ($1 ~ /^[ \t]*password[ \t]*$/) {gsub(/^[ \t]+|[ \t]+$/, "", $2); print $2; exit}}' "$ROOT_DIR/daygle_mail_archiver.conf")
-            
-            # Export for docker-compose
-            export POSTGRES_DB="$DB_NAME"
-            export POSTGRES_USER="$DB_USER"
-            export POSTGRES_PASSWORD="$DB_PASS"
-        else
-            log_error "daygle_mail_archiver.conf file exists but [database] section not found"
-            exit 1
-        fi
-    else
+    local conf_file="${1:-$ROOT_DIR/daygle_mail_archiver.conf}"
+    if [ ! -f "$conf_file" ]; then
         log_error "No configuration file found (daygle_mail_archiver.conf)"
         log_info "Please create daygle_mail_archiver.conf file from daygle_mail_archiver.conf.example"
         exit 1
     fi
-    
-    # Validate that required variables are set
+
+    log_info "Loading configuration from $(basename "$conf_file")..."
+    DB_NAME=$(read_db_option "$conf_file" name)
+    DB_USER=$(read_db_option "$conf_file" user)
+    DB_PASS=$(read_db_option "$conf_file" password)
     if [ -z "$DB_NAME" ] || [ -z "$DB_USER" ] || [ -z "$DB_PASS" ]; then
         log_error "Required database configuration not found"
         log_info "Please ensure your daygle_mail_archiver.conf file contains: name, user, password in [database] section"
         exit 1
     fi
+
+    # Export for docker-compose
+    export POSTGRES_DB="$DB_NAME"
+    export POSTGRES_USER="$DB_USER"
+    export POSTGRES_PASSWORD="$DB_PASS"
 }
 
 # Function to create backup
@@ -151,19 +156,19 @@ backup() {
     
     # Create temporary directory for this backup
     TEMP_BACKUP_DIR=$(mktemp -d)
-    trap "rm -rf $TEMP_BACKUP_DIR" EXIT
+    trap 'rm -rf "$TEMP_BACKUP_DIR"' EXIT
     
     log_info "Creating database backup..."
     
     # Dump PostgreSQL database
     cd "$ROOT_DIR"
     # Capture stderr separately to allow both proper error handling and error messages
-    if ! backup_output=$($DOCKER_COMPOSE exec -T db pg_dump -U "$DB_USER" -d "$DB_NAME" 2>&1 > "$TEMP_BACKUP_DIR/database.sql"); then
+    if ! backup_output=$({ $DOCKER_COMPOSE exec -T db pg_dump -U "$DB_USER" -d "$DB_NAME" > "$TEMP_BACKUP_DIR/database.sql"; } 2>&1); then
         log_error "Database backup failed. Error output:"
         echo "$backup_output" >&2
         log_error ""
         log_error "Common issues:"
-        log_error "  - Incorrect database credentials in .env file"
+        log_error "  - Incorrect database credentials in daygle_mail_archiver.conf"
         log_error "  - Database container not running or not healthy"
         log_error "  - Insufficient database permissions for user '$DB_USER'"
         log_error "  - Database '$DB_NAME' does not exist"
@@ -213,23 +218,28 @@ EOF
     
     # Create tar.gz archive
     BACKUP_FILE="$BACKUP_DIR/daygle_mail_archiver_backup_${TIMESTAMP}.tar.gz"
-    tar -czf "$BACKUP_FILE" -C "$TEMP_BACKUP_DIR" .
-    
-    if [ $? -eq 0 ]; then
-        BACKUP_SIZE=$(du -h "$BACKUP_FILE" | cut -f1)
-        log_success "Backup completed successfully!"
-        log_info "Backup file: $BACKUP_FILE"
-        log_info "Backup size: $BACKUP_SIZE"
-        echo ""
-        log_warning "IMPORTANT: Store this backup securely. It contains:"
-        echo "  - Complete database with all emails"
-        echo "  - Encryption keys (IMAP_PASSWORD_KEY, SESSION_SECRET)"
-        echo "  - Database credentials"
-        echo "  - Configuration file (daygle_mail_archiver.conf)"
-    else
+    # Readable by the current user only: the archive contains the encryption keys
+    if ! (umask 077 && tar -czf "$BACKUP_FILE" -C "$TEMP_BACKUP_DIR" .); then
+        rm -f "$BACKUP_FILE"
         log_error "Failed to create backup archive"
         exit 1
     fi
+
+    BACKUP_SIZE=$(du -h "$BACKUP_FILE" | cut -f1)
+    log_success "Backup completed successfully!"
+    log_info "Backup file: $BACKUP_FILE"
+    log_info "Backup size: $BACKUP_SIZE"
+    echo ""
+    log_warning "IMPORTANT: Store this backup securely. It contains:"
+    echo "  - Complete database with all emails"
+    echo "  - Encryption keys (IMAP_PASSWORD_KEY, SESSION_SECRET)"
+    echo "  - Database credentials"
+    echo "  - Configuration file (daygle_mail_archiver.conf)"
+}
+
+# Run one SQL statement in the maintenance database
+run_sql() {
+    $DOCKER_COMPOSE exec -T db psql -U "$DB_USER" -d postgres -q -v ON_ERROR_STOP=1 -c "$1" < /dev/null
 }
 
 # Function to restore from backup
@@ -247,7 +257,7 @@ restore() {
         fi
     fi
     
-    log_warning "WARNING: This will overwrite your current database and .env file!"
+    log_warning "WARNING: This will overwrite your current database and configuration file!"
     log_warning "All existing data will be replaced with the backup."
     echo ""
     read -p "Are you sure you want to continue? (yes/no): " -r
@@ -262,13 +272,11 @@ restore() {
     
     # Create temporary directory for extraction
     TEMP_RESTORE_DIR=$(mktemp -d)
-    trap "rm -rf $TEMP_RESTORE_DIR" EXIT
+    trap 'rm -rf "$TEMP_RESTORE_DIR"' EXIT
     
     # Extract backup
     log_info "Extracting backup archive..."
-    tar -xzf "$backup_file" -C "$TEMP_RESTORE_DIR"
-    
-    if [ $? -ne 0 ]; then
+    if ! tar -xzf "$backup_file" -C "$TEMP_RESTORE_DIR"; then
         log_error "Failed to extract backup archive"
         exit 1
     fi
@@ -279,82 +287,56 @@ restore() {
         exit 1
     fi
     
-    # Restore configuration file
-    if [ -f "$TEMP_RESTORE_DIR/daygle_mail_archiver.conf" ]; then
-        log_info "Restoring configuration file (daygle_mail_archiver.conf)..."
-        
-        # Backup current daygle_mail_archiver.conf if it exists
+    # The database settings come from the backup; the file itself is installed only
+    # after the database was restored, so the keys always match the data.
+    local restored_conf="$TEMP_RESTORE_DIR/daygle_mail_archiver.conf"
+    if [ -f "$restored_conf" ]; then
+        load_config "$restored_conf"
+    else
+        log_warning "No configuration file (daygle_mail_archiver.conf) found in backup"
+    fi
+
+    log_info "Restoring database..."
+    log_warning "This may take several minutes for large databases..."
+    cd "$ROOT_DIR"
+
+    # Load the dump into a new database and swap it in only when that succeeded, so
+    # a damaged or incompatible backup leaves the current data untouched.
+    local new_db="${DB_NAME}_restore"
+    run_sql "DROP DATABASE IF EXISTS \"$new_db\" WITH (FORCE)"
+    run_sql "CREATE DATABASE \"$new_db\" OWNER \"$DB_USER\""
+    if ! $DOCKER_COMPOSE exec -T db psql -U "$DB_USER" -d "$new_db" -q -v ON_ERROR_STOP=1 \
+            < "$TEMP_RESTORE_DIR/database.sql" > /dev/null; then
+        run_sql "DROP DATABASE IF EXISTS \"$new_db\" WITH (FORCE)" || true
+        log_error "Database restore failed; your current database was not changed. Common issues:"
+        log_error "  - Incompatible schema versions between backup and current version"
+        log_error "  - Constraint violations or data integrity issues"
+        log_error "  - Insufficient database permissions or disk space"
+        log_error "Check the output above for specific error messages"
+        exit 1
+    fi
+
+    log_info "Stopping the API and worker..."
+    $DOCKER_COMPOSE stop api worker
+    run_sql "DROP DATABASE IF EXISTS \"$DB_NAME\" WITH (FORCE)"
+    run_sql "ALTER DATABASE \"$new_db\" RENAME TO \"$DB_NAME\""
+    log_success "Database restored successfully"
+
+    if [ -f "$restored_conf" ]; then
         if [ -f "$ROOT_DIR/daygle_mail_archiver.conf" ]; then
             cp "$ROOT_DIR/daygle_mail_archiver.conf" "$ROOT_DIR/daygle_mail_archiver.conf.backup_$(date +%Y%m%d_%H%M%S)"
             log_info "Current daygle_mail_archiver.conf backed up to daygle_mail_archiver.conf.backup_*"
         fi
-        
-        cp "$TEMP_RESTORE_DIR/daygle_mail_archiver.conf" "$ROOT_DIR/daygle_mail_archiver.conf"
+        cp "$restored_conf" "$ROOT_DIR/daygle_mail_archiver.conf"
         log_success "Configuration file restored"
-        
-        # Reload configuration
-        load_config
-    else
-        log_warning "No configuration file (daygle_mail_archiver.conf) found in backup"
     fi
-    
-    # Restore database
-    log_info "Restoring database..."
-    log_warning "This may take several minutes for large databases..."
-    
-    cd "$ROOT_DIR"
-    
-    # Drop existing database connections and recreate
-    # Use psql with properly quoted identifiers to prevent SQL injection
-    log_info "Terminating existing database connections..."
-    if ! $DOCKER_COMPOSE exec -T db psql -U "$DB_USER" -d postgres -v db_name="$DB_NAME" <<'EOF'
-SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = :'db_name' AND pid <> pg_backend_pid();
-EOF
-    then
-        log_warning "Could not terminate all database connections (this may be normal)"
-    fi
-    
-    # Drop and recreate database using identifier quoting
-    log_info "Dropping existing database..."
-    if ! $DOCKER_COMPOSE exec -T db psql -U "$DB_USER" -d postgres -c "DROP DATABASE IF EXISTS \"$DB_NAME\""; then
-        log_error "Failed to drop existing database. Check database permissions."
-        exit 1
-    fi
-    
-    log_info "Creating new database..."
-    if ! $DOCKER_COMPOSE exec -T db psql -U "$DB_USER" -d postgres -c "CREATE DATABASE \"$DB_NAME\" OWNER \"$DB_USER\""; then
-        log_error "Failed to create database. Check database permissions and that the user exists."
-        exit 1
-    fi
-    
-    # Restore database dump
-    log_info "Restoring database from backup file..."
-    # Use PIPESTATUS to check the exit code of psql, not tee
-    set +e  # Temporarily disable exit on error to handle pipefail properly
-    restore_output=$(mktemp)
-    $DOCKER_COMPOSE exec -T db psql -U "$DB_USER" -d "$DB_NAME" < "$TEMP_RESTORE_DIR/database.sql" 2>&1 | tee "$restore_output"
-    restore_exit_code=${PIPESTATUS[0]}
-    set -e  # Re-enable exit on error
-    
-    if [ $restore_exit_code -eq 0 ]; then
-        log_success "Database restored successfully"
-        rm -f "$restore_output"
-    else
-        log_error "Database restore failed. Common issues:"
-        log_error "  - Incompatible schema versions between backup and current version"
-        log_error "  - Constraint violations or data integrity issues"
-        log_error "  - Insufficient database permissions"
-        log_error "Check the output above for specific error messages"
-        rm -f "$restore_output"
-        exit 1
-    fi
-    
+
+    log_info "Starting the API and worker..."
+    $DOCKER_COMPOSE start api worker
+
     log_success "Restore completed successfully!"
     log_info "System restored from backup: $(basename "$backup_file")"
-    echo ""
-    log_warning "IMPORTANT: Restart the services to apply changes:"
-    echo "  cd $ROOT_DIR"
-    echo "  $DOCKER_COMPOSE restart"
+    log_info "If the backup came from an older version, also run: ./update.sh --apply-db"
 }
 
 # Function to list available backups
@@ -371,14 +353,8 @@ list_backups() {
     for backup in "$BACKUP_DIR"/daygle_mail_archiver_backup_*.tar.gz; do
         if [ -f "$backup" ]; then
             size=$(du -h "$backup" | cut -f1)
-            # Use ls for cross-platform date formatting
-            if command -v stat &> /dev/null; then
-                # Try Linux format first, then macOS format
-                date=$(stat -c %y "$backup" 2>/dev/null || stat -f "%Sm" -t "%Y-%m-%d %H:%M:%S" "$backup" 2>/dev/null || ls -l "$backup" | awk '{print $6, $7, $8}')
-            else
-                # Fallback to ls if stat is not available
-                date=$(ls -l "$backup" | awk '{print $6, $7, $8}')
-            fi
+            # Try Linux format first, then macOS format
+            date=$(stat -c %y "$backup" 2>/dev/null || stat -f "%Sm" -t "%Y-%m-%d %H:%M:%S" "$backup" 2>/dev/null || echo "unknown")
             echo -e "${GREEN}$(basename "$backup")${NC}"
             echo "  Size: $size"
             echo "  Created: $date"
@@ -413,9 +389,7 @@ delete_backup() {
         exit 0
     fi
     
-    rm -f "$backup_file"
-    
-    if [ $? -eq 0 ]; then
+    if rm -f "$backup_file"; then
         log_success "Backup deleted: $(basename "$backup_file")"
     else
         log_error "Failed to delete backup"
@@ -450,7 +424,7 @@ Examples:
   ./backup_restore.sh restore backups/daygle_mail_archiver_backup_20240105_120000.tar.gz
 
   # Delete a backup
-  ./scripts/backup_restore.sh delete daygle_mail_archiver_backup_20240105_120000.tar.gz
+  ./backup_restore.sh delete daygle_mail_archiver_backup_20240105_120000.tar.gz
 
 Notes:
   - When creating a backup, you will be prompted to specify a save location

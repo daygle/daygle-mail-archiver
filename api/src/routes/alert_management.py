@@ -1,27 +1,16 @@
 from fastapi import APIRouter, Request, Form
 from fastapi.responses import RedirectResponse
 
+from ..utils.alerts import get_unacknowledged_count
 from ..utils.db import query, execute
 from ..utils.logger import log
 from ..utils.templates import templates
 from ..utils.permissions import require_permission, PERMISSIONS
 from ..utils.i18n import request_gettext
+from ..utils.web import flash, require_login
 
 router = APIRouter()
 
-def require_login(request: Request):
-    return "user_id" in request.session
-
-def flash(request: Request, message: str, category: str = 'info'):
-    request.session["flash"] = {"message": message, "type": category}
-
-
-def _safe_log(level: str, source: str, message: str, details: str = ""):
-    """Keep error handling usable when the logging database is unavailable."""
-    try:
-        log(level, source, message, details)
-    except Exception:
-        pass
 
 @router.get("/alert-management")
 def alert_management_form(request: Request, _=require_permission(PERMISSIONS["manage_alerts"])):
@@ -31,9 +20,7 @@ def alert_management_form(request: Request, _=require_permission(PERMISSIONS["ma
 
     # Set unacknowledged alerts count for bell icon
     try:
-        from ..utils.alerts import get_unacknowledged_count
-        unacknowledged_count = get_unacknowledged_count()
-        request.session["unacknowledged_alerts"] = unacknowledged_count
+        request.session["unacknowledged_alerts"] = get_unacknowledged_count()
     except Exception:
         request.session["unacknowledged_alerts"] = 0
 
@@ -46,7 +33,7 @@ def alert_management_form(request: Request, _=require_permission(PERMISSIONS["ma
             ORDER BY name
         """).mappings().all()
     except Exception as e:
-        _safe_log("error", "Alert Management", f"Failed to load alert triggers: {str(e)}", "")
+        log("error", "Alert Management", f"Failed to load alert triggers: {str(e)}", "")
         flash(request, _("Unable to load alert triggers. Please try again."), "error")
         triggers = []
 
@@ -60,6 +47,7 @@ def alert_management_form(request: Request, _=require_permission(PERMISSIONS["ma
             "flash": msg
         },
     )
+
 
 @router.post("/alert-management/triggers/update")
 def update_trigger_status(request: Request, _=require_permission(PERMISSIONS["manage_alerts"]), trigger_id: int = Form(...), enabled: bool = Form(...)):
@@ -86,7 +74,7 @@ def update_trigger_status(request: Request, _=require_permission(PERMISSIONS["ma
             return RedirectResponse("/alert-management", status_code=303)
         trigger_name = trigger["name"]
 
-        _safe_log("info", "Alert Management", f"Alert trigger '{trigger_name}' {'enabled' if enabled else 'disabled'}", "")
+        log("info", "Alert Management", f"Alert trigger '{trigger_name}' {'enabled' if enabled else 'disabled'}", "")
 
         if enabled:
             flash(request, _("Alert trigger '{0}' enabled successfully.").format(trigger_name), 'success')
@@ -94,9 +82,10 @@ def update_trigger_status(request: Request, _=require_permission(PERMISSIONS["ma
             flash(request, _("Alert trigger '{0}' disabled successfully.").format(trigger_name), 'success')
         return RedirectResponse("/alert-management", status_code=303)
     except Exception as e:
-        _safe_log("error", "Alert Management", f"Failed to update trigger status: {str(e)}", "")
+        log("error", "Alert Management", f"Failed to update trigger status: {str(e)}", "")
         flash(request, _("Failed to update trigger status."), 'error')
         return RedirectResponse("/alert-management", status_code=303)
+
 
 @router.post("/alert-management/triggers/update-severity")
 def update_trigger_severity(request: Request, _=require_permission(PERMISSIONS["manage_alerts"]), trigger_id: int = Form(...), alert_type: str = Form(...)):
@@ -129,11 +118,11 @@ def update_trigger_severity(request: Request, _=require_permission(PERMISSIONS["
             return RedirectResponse("/alert-management", status_code=303)
         trigger_name = trigger["name"]
 
-        _safe_log("info", "Alert Management", f"Alert trigger '{trigger_name}' severity changed to {alert_type}", "")
+        log("info", "Alert Management", f"Alert trigger '{trigger_name}' severity changed to {alert_type}", "")
 
         flash(request, _("Alert trigger '{0}' severity updated to {1}.").format(trigger_name, alert_type), 'success')
         return RedirectResponse("/alert-management", status_code=303)
     except Exception as e:
-        _safe_log("error", "Alert Management", f"Failed to update trigger severity: {str(e)}", "")
+        log("error", "Alert Management", f"Failed to update trigger severity: {str(e)}", "")
         flash(request, _("Failed to update trigger severity."), 'error')
         return RedirectResponse("/alert-management", status_code=303)
