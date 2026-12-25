@@ -19,6 +19,7 @@ from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from cryptography.fernet import Fernet
 
 API_DIR = Path(__file__).resolve().parent.parent / "api"
@@ -228,6 +229,17 @@ def test_email_volume_labels_are_bucket_starts_not_converted_boundaries(monkeypa
 # ---------------------------------------------------------------------------
 # Data quality: duplicate count passes through
 # ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("start, end", [
+    (None, "2026-01-31"),
+    ("31/01/2026", "2026-01-31"),
+    ("2026-02-01", "2026-01-31"),
+])
+def test_invalid_report_period_is_a_client_error(monkeypatch, start, end):
+    _grant_reports(monkeypatch)
+    response = reports_mod.email_volume_report(_req(user_id=1), start_date=start, end_date=end)
+    assert response.status_code == 400
+
 
 def test_data_quality_duplicate_count(monkeypatch):
     _grant_reports(monkeypatch)

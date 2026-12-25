@@ -29,8 +29,11 @@ def _local_bucket_expr(column: str, unit: str) -> str:
     return f"date_trunc('{unit}', {column} AT TIME ZONE :tz)::date"
 
 
+_INVALID_PERIOD_MESSAGE = "start_date and end_date are required as YYYY-MM-DD, and start_date must not be after end_date"
+
+
 class _InvalidPeriod(ValueError):
-    """The requested date range is missing or malformed."""
+    """The requested date range is missing, malformed or reversed."""
 
 
 @dataclass(frozen=True)
@@ -79,14 +82,14 @@ class _Period:
 
 def _resolve_period(request: Request, start_date: Optional[str], end_date: Optional[str]) -> _Period:
     if not start_date or not end_date:
-        raise _InvalidPeriod("start_date and end_date are required")
+        raise _InvalidPeriod
     try:
         first_day = datetime.strptime(start_date, "%Y-%m-%d").date()
         last_day = datetime.strptime(end_date, "%Y-%m-%d").date()
     except ValueError:
-        raise _InvalidPeriod("Invalid date format. Use YYYY-MM-DD") from None
+        raise _InvalidPeriod from None
     if first_day > last_day:
-        raise _InvalidPeriod("start_date must be before end_date")
+        raise _InvalidPeriod
 
     try:
         user_id = int(request.session.get("user_id"))
@@ -110,8 +113,8 @@ def _report_endpoint(name: str, permission: str):
                 if not PermissionChecker(request).has_permission(permission):
                     return JSONResponse({"error": "Insufficient permissions"}, status_code=403)
                 return report(request, *args, **kwargs)
-            except _InvalidPeriod as e:
-                return JSONResponse({"error": str(e)}, status_code=400)
+            except _InvalidPeriod:
+                return JSONResponse({"error": _INVALID_PERIOD_MESSAGE}, status_code=400)
             except Exception as e:
                 username = request.session.get("username", "unknown")
                 log("error", "Reports", f"Failed to fetch {name} for user '{username}': {str(e)}", "")
