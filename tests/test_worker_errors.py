@@ -263,6 +263,18 @@ def test_unreadable_message_keeps_earlier_progress_and_is_not_skipped(monkeypatc
     assert "UID 3" in failure
 
 
+@pytest.mark.parametrize("expunge_deleted", [True, False])
+def test_pending_expunge_is_retried_without_new_mail(monkeypatch, expunge_deleted):
+    expunged = []
+    conn = _FakeImap([5])
+    conn.expunge = lambda: expunged.append(True)
+    monkeypatch.setattr(worker, "get_last_uid", lambda *a: 5)
+    account = {"id": 1, "name": "a", "delete_after_processing": True, "expunge_deleted": expunge_deleted}
+
+    assert worker._sync_imap_folder(conn, account, "INBOX") is None
+    assert bool(expunged) is expunge_deleted
+
+
 def test_oversize_message_is_archived_unscanned(monkeypatch):
     inserted = []
 

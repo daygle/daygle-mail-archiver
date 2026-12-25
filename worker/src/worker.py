@@ -697,11 +697,14 @@ def _sync_imap_folder(conn, account, folder: str):
         # after the last archived message instead of refetching the folder.
         if max_uid > last_uid:
             set_last_uid(account_id, folder, max_uid)
-            if delete_after_processing and account.get("expunge_deleted", False):
-                try:
-                    conn.expunge()
-                except Exception as e:
-                    log_error(source, f"Failed to expunge folder {folder}: {e}")
+
+    # Not limited to polls that archived something: messages whose expunge
+    # failed earlier are still flagged and would otherwise wait for new mail.
+    if delete_after_processing and account.get("expunge_deleted", False):
+        try:
+            conn.expunge()
+        except Exception as e:
+            log_error(source, f"Failed to expunge folder {folder}: {e}")
     return failure
 
 
