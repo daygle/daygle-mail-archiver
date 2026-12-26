@@ -17,7 +17,14 @@ os.environ.setdefault("DB_DSN", "postgresql+psycopg2://test:test@localhost:5432/
 os.environ.setdefault("IMAP_PASSWORD_KEY", Fernet.generate_key().decode())
 
 import worker  # noqa: E402
+from mailbox_state import SyncPosition  # noqa: E402
 from security import encrypt_password  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _no_released_messages(monkeypatch):
+    """The fake databases below hold no message waiting for a new UID."""
+    monkeypatch.setattr(worker, "adopt_archived_copy", lambda *a: None)
 
 
 class _Row:
@@ -253,7 +260,7 @@ class _FakeImap:
 
 def test_unreadable_message_keeps_earlier_progress_and_is_not_skipped(monkeypatch):
     stored, saved = [], []
-    monkeypatch.setattr(worker, "get_last_uid", lambda *a: 0)
+    monkeypatch.setattr(worker, "sync_position", lambda *a: SyncPosition(0))
     monkeypatch.setattr(worker, "set_last_uid", lambda account_id, folder, uid: saved.append(uid))
     monkeypatch.setattr(worker, "store_email", lambda source, folder, uid, raw: stored.append(uid))
 
@@ -269,7 +276,7 @@ def test_pending_expunge_is_retried_without_new_mail(monkeypatch, expunge_delete
     expunged = []
     conn = _FakeImap([5])
     conn.expunge = lambda: expunged.append(True)
-    monkeypatch.setattr(worker, "get_last_uid", lambda *a: 5)
+    monkeypatch.setattr(worker, "sync_position", lambda *a: SyncPosition(5))
     account = {"id": 1, "name": "a", "delete_after_processing": True, "expunge_deleted": expunge_deleted}
 
     assert worker._sync_imap_folder(conn, account, "INBOX") is None

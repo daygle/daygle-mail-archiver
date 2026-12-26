@@ -60,9 +60,13 @@ def delete_from_mail_server_and_db(store: EmailStore, ids: Iterable[int]) -> Tup
         return 0, []
     rows = query(
         f"""
-        SELECT id, {store.source} AS source, {store.folder} AS folder, {store.uid} AS uid
-        FROM {store.table}
-        WHERE id = ANY(:ids)
+        SELECT stored.id, stored.{store.source} AS source, stored.{store.folder} AS folder,
+               stored.{store.uid} AS uid, state.mailbox_key
+        FROM {store.table} AS stored
+        LEFT JOIN fetch_accounts AS account ON account.name = stored.{store.source}
+        LEFT JOIN fetch_state AS state
+               ON state.account_id = account.id AND state.folder = stored.{store.folder}
+        WHERE stored.id = ANY(:ids)
         """,
         {"ids": ids},
     ).mappings().all()
@@ -85,6 +89,9 @@ def delete_from_mail_server_and_db(store: EmailStore, ids: Iterable[int]) -> Tup
         }
 
     db_only = []
+    # The numbering each folder's UIDs belong to. It is read together with the
+    # UIDs, so a sync that renumbers them meanwhile cannot make them look valid.
+    keys = {(row["source"], row["folder"]): row["mailbox_key"] for row in rows}
     # account name -> folder -> {uid: email id}; one connection per account
     on_server = defaultdict(lambda: defaultdict(dict))
     for row in rows:
@@ -97,7 +104,7 @@ def delete_from_mail_server_and_db(store: EmailStore, ids: Iterable[int]) -> Tup
 
     deleted = delete_from_db(store, db_only)
     for name, folders in on_server.items():
-        account_deleted, account_errors = _delete_from_account(store, accounts[name], folders)
+        account_deleted, account_errors = _delete_from_account(store, accounts[name], folders, keys)
         deleted += account_deleted
         errors.extend(account_errors)
     return deleted, errors
@@ -112,11 +119,11 @@ def _no_server_copy_reason(row, account) -> str:
     if row["uid"] is None:
         return "no original UID recorded"
     if row["uid"] <= 0:
-        return "no mail server copy (imported email)"
+        return "no mail server copy known (imported, or not found there any more)"
     return ""
 
 
-def _delete_from_account(store: EmailStore, account, folders) -> Tuple[int, List[str]]:
+def _delete_from_account(store: EmailStore, account, folders, keys) -> Tuple[int, List[str]]:
     deleted = 0
     errors = []
 
@@ -135,7 +142,9 @@ def _delete_from_account(store: EmailStore, account, folders) -> Tuple[int, List
         )
         for folder, uids in folders.items():
             try:
-                imap.delete_messages(conn, folder, uids)
+                imap.delete_messages(
+                    conn, folder, uids, account=account, expected_key=keys[account["name"], folder],
+                )
                 deleted += delete_from_db(store, uids.values(), from_mail_server=True)
             except Exception as e:
                 report(uids, e)

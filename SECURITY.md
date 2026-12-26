@@ -59,7 +59,7 @@ The application can only be as secure as its deployment. Before production use:
 
 - Replace **every** `CHANGE_ME_*` value and the database `change_me` password in `daygle_mail_archiver.conf` (see `daygle_mail_archiver.conf.example`)
 - Generate unique, high-entropy `session_secret`, `imap_password_key`, and - if quarantine encryption is enabled - a **dedicated** `clamav_quarantine_key` (do not reuse the IMAP key)
-- Serve over HTTPS behind a reverse proxy and set `session_https_only = true`; set `public_base_url` so OAuth redirect URIs match exactly
+- Serve over HTTPS behind a reverse proxy and set `session_https_only = true`; set `public_base_url` so OAuth redirect URIs match exactly and password-reset emails can be sent
 - Restrict `allowed_origins` to an explicit list instead of the wildcard default
 - Enable ClamAV scanning and configure email alerts so security events reach you
 - Restrict access to backups: they contain email data, database credentials, and encryption keys

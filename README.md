@@ -92,7 +92,7 @@ docker compose up -d --build
 
 **Important**: Change default security values in `daygle_mail_archiver.conf` before production use. The example file contains placeholder values and must not be copied unchanged into a public deployment.
 
-For a reverse-proxy deployment, set `public_base_url` to the externally reachable HTTPS origin so Gmail and Microsoft OAuth redirect URIs are generated correctly. Set `session_https_only = true` when the application is served over HTTPS, and replace the wildcard `allowed_origins` value with an explicit comma-separated origin list where appropriate.
+For a reverse-proxy deployment, set `public_base_url` to the externally reachable HTTPS origin so Gmail and Microsoft OAuth redirect URIs are generated correctly. Password-reset emails also need it, with or without a proxy: they are not sent until it is set. Set `session_https_only = true` when the application is served over HTTPS, and replace the wildcard `allowed_origins` value with an explicit comma-separated origin list where appropriate.
 
 See the [Installation Guide](https://github.com/daygle/daygle-mail-archiver/wiki/Installation-Guide) for detailed instructions.
 
@@ -393,7 +393,7 @@ The application accepts configuration from environment variables and from the op
 | `CLAMAV_QUARANTINE_KEY` | Dedicated Fernet key for optional quarantined-message encryption |
 | `ALLOWED_ORIGINS` | Comma-separated CORS origins; use explicit origins in production |
 | `SESSION_HTTPS_ONLY` | Marks the session cookie Secure when the service is behind HTTPS |
-| `PUBLIC_BASE_URL` | External application origin used to build OAuth callback URLs behind a proxy |
+| `PUBLIC_BASE_URL` | External application origin used in password-reset links (required for them) and in OAuth callback URLs behind a proxy |
 | `CLAMAV_HOST` / `CLAMAV_PORT` | API/worker connection defaults for ClamAV |
 
 Global ClamAV settings such as scan action, maximum file size, quarantine retention, and failure grace period are stored in the database and managed from the Global Settings page. Do not put secrets in source control, and treat backups as sensitive because they contain database data and encryption material.

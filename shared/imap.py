@@ -7,7 +7,7 @@ container's trust store or point the standard ``SSL_CERT_FILE`` variable at it.
 import imaplib
 import re
 import ssl
-from typing import Iterable
+from typing import Iterable, Optional
 
 IMAP_TIMEOUT_SECONDS = 30
 
@@ -92,8 +92,38 @@ def _check(status: str, action: str) -> None:
         raise RuntimeError(f"IMAP server refused to {action}")
 
 
-def delete_messages(conn, folder: str, uids: Iterable[int]) -> None:
+def selected_folder_number(conn, name: str) -> Optional[int]:
+    """Return a number the server reported when the current folder was opened."""
+    _name, data = conn.response(name)
+    value = data[-1] if data else None
+    return int(value) if value and value.isdigit() else None
+
+
+def mailbox_key(conn, account) -> Optional[str]:
+    """Identify the numbering of the selected folder, or None if not reported.
+
+    Stored UIDs are only valid while this stays the same. UIDVALIDITY alone is
+    not enough: different servers and users often share a value such as 1.
+    """
+    uid_validity = selected_folder_number(conn, "UIDVALIDITY")
+    if uid_validity is None:
+        return None
+    return f"{account['username']}@{account['host'].strip().lower()}/{uid_validity}"
+
+
+def delete_messages(
+    conn,
+    folder: str,
+    uids: Iterable[int],
+    *,
+    account=None,
+    expected_key: Optional[str] = None,
+) -> None:
     """Permanently delete messages from one folder, raising if any step fails.
+
+    With ``expected_key`` (the ``mailbox_key`` the UIDs were archived under)
+    nothing is deleted when the folder was renumbered since, as the same UIDs
+    would then belong to other messages.
 
     With UIDPLUS (RFC 4315) only the given messages are expunged. Servers without
     it only offer a folder-wide EXPUNGE, which also removes messages that another
@@ -101,6 +131,11 @@ def delete_messages(conn, folder: str, uids: Iterable[int]) -> None:
     """
     status, _ = conn.select(quote_mailbox(folder))
     _check(status, f"open folder {folder}")
+    if expected_key is not None and mailbox_key(conn, account) != expected_key:
+        raise RuntimeError(
+            f"folder {folder} was renumbered by the mail server or belongs to another mailbox; "
+            "try again after the next sync"
+        )
 
     can_expunge_by_uid = "UIDPLUS" in _capabilities(conn)
     uids = list(uids)

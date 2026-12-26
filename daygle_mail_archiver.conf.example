@@ -47,9 +47,11 @@ allowed_origins = *
 # or local access, otherwise the login session cookie will not be sent.
 session_https_only = false
 
-# Optional: Public base URL of the app, e.g. https://archive.example.com.
-# Required when the API runs behind a reverse proxy: Google/Microsoft OAuth
+# Public base URL of the app, e.g. https://archive.example.com.
+# Required for password-reset emails: the link is never built from the request,
+# because the Host header can be forged, so nothing is sent until this is set.
+# Also required when the API runs behind a reverse proxy: Google/Microsoft OAuth
 # redirect URIs must match exactly what is registered in the OAuth app, and
 # without this the callback URI is derived from the internal request URL
-# (e.g. http://api:8000) which will not match. Leave unset when not proxied.
+# (e.g. http://api:8000) which will not match.
 # public_base_url = https://archive.example.com

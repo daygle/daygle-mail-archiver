@@ -38,7 +38,7 @@ The API and worker read environment variables and the optional `daygle_mail_arch
 | `CLAMAV_QUARANTINE_KEY` | Worker/API when encryption is enabled | Dedicated Fernet key for quarantined raw messages |
 | `ALLOWED_ORIGINS` | API | Comma-separated CORS origins; use an explicit list in production |
 | `SESSION_HTTPS_ONLY` | API behind HTTPS | Marks session cookies Secure |
-| `PUBLIC_BASE_URL` | OAuth behind a reverse proxy | External URL used to build exact Gmail and Microsoft callback URLs |
+| `PUBLIC_BASE_URL` | Password-reset emails; OAuth behind a reverse proxy | External URL used in password-reset links and to build exact Gmail and Microsoft callback URLs. Without it, reset emails are not sent |
 | `CLAMAV_HOST`, `CLAMAV_PORT` | API/worker defaults | ClamAV service address |
 
 Database-backed settings such as scan action, scan size, quarantine retention, failure grace period, SMTP, retention, page size, and auto-logout are managed from **Global Settings** after setup.
@@ -57,6 +57,8 @@ allowed_origins = https://archive.example.com
 Register the redirect URI displayed in the Fetch Account edit form with Google or Microsoft. The account ID is part of the callback path. The registered URI must match the generated scheme, host, port, and path exactly.
 
 ## Mail server certificates
+
+If a mail server renumbers a folder, or you change an IMAP account's host or username, the worker reads the affected folders again from the start so that no mail is missed. Messages that are already archived are recognised and not stored twice, but the first sync afterwards can take a while. Deleting from the mail server is refused for such a folder until it has been synced again.
 
 IMAP connections verify the server certificate, for both SSL and STARTTLS. If your mail server uses a private or self-signed certificate, mount its CA certificate into the `api` and `worker` containers and point `SSL_CERT_FILE` at a bundle that contains it. The bundle replaces the system's list for these connections, so include the public CAs too if you also fetch from public providers:
 
