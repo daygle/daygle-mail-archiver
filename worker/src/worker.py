@@ -16,6 +16,7 @@ from db import query, execute
 from disk_space import DiskSpaceMonitor
 from security import decrypt_password, decrypt_oauth_secret, encrypt_password
 from imap_client import ImapConnection
+from mailbox_state import adopt_archived_copy, sync_position
 from gmail_client import GmailClient
 from o365_client import O365Client
 from clamav_scanner import ClamAVScanner
@@ -133,12 +134,13 @@ def resolve_provider_uid(source: str, folder: str, provider_id: str) -> int:
 
 
 def _ensure_worker_schema():
-    """Create tables the worker needs that may be missing on pre-update databases.
+    """Create what the worker needs that may be missing on pre-update databases.
 
     db/schema.sql is the source of truth and is re-applied by update.sh, but
     running this here keeps an upgraded-but-not-yet-migrated deployment working.
     """
     try:
+        execute("ALTER TABLE fetch_state ADD COLUMN IF NOT EXISTS mailbox_key TEXT")
         execute(
             """
             CREATE TABLE IF NOT EXISTS email_uid_aliases (
@@ -305,20 +307,6 @@ def get_accounts():
     ).mappings().all()
     return rows
 
-def get_last_uid(account_id: int, folder: str) -> int:
-    row = query(
-        """
-        SELECT last_uid
-        FROM fetch_state
-        WHERE account_id = :id AND folder = :folder
-        """,
-        {"id": account_id, "folder": folder},
-    ).mappings().first()
-
-    if row and row["last_uid"] is not None:
-        return int(row["last_uid"])
-    return 0
-
 def set_last_uid(account_id: int, folder: str, uid: int):
     execute(
         """
@@ -348,6 +336,14 @@ def store_email(
     Returns:
         True if email was stored, False if rejected due to virus
     """
+    scanner = get_clamav_scanner()
+    signature = compute_signature(email_bytes)
+    # After a mailbox was renumbered its messages arrive again. One that was
+    # never scanned continues below, which updates the adopted record.
+    needs_no_scan = adopt_archived_copy(source, folder, uid, signature)
+    if needs_no_scan is not None and (needs_no_scan or not scanner.requires_scan()):
+        return True
+
     # Parse email once for efficiency
     msg = email.message_from_bytes(email_bytes)
     subject = decode_header(msg.get("Subject", ""))
@@ -369,7 +365,6 @@ def store_email(
     message_id = decode_header(message_id_raw) if message_id_raw is not None else None
 
     compressed_bytes = gzip.compress(email_bytes)
-    signature = compute_signature(email_bytes)
 
     # Default flags
     virus_scanned = False
@@ -378,7 +373,6 @@ def store_email(
     scan_timestamp = None
     quarantined = False
 
-    scanner = get_clamav_scanner()
     if scanner.requires_scan():
         virus_detected, virus_name, scan_timestamp, virus_scanned = scanner.scan(email_bytes)
         if not virus_scanned and not scanner.exceeds_scan_limit(email_bytes):
@@ -703,7 +697,14 @@ def _sync_imap_folder(conn, account, folder: str):
     if status != "OK":
         return None
 
-    last_uid = get_last_uid(account_id, folder)
+    last_uid, restarted = sync_position(conn, account, folder)
+    if restarted:
+        log_error(
+            source,
+            f"Folder {folder} was renumbered by the mail server or now belongs to another mailbox; "
+            "reading it again from the start so no mail is missed",
+            level="warning",
+        )
     status, data = conn.uid("SEARCH", None, f"(UID {last_uid + 1}:*)" if last_uid > 0 else "ALL")
     if status != "OK" or not data or not data[0]:
         return None
@@ -969,7 +970,7 @@ def _delete_from_mail_servers(records, accounts_by_name, source_key="source", fo
         if account.get("account_type", "imap") != "imap":
             continue
 
-        # Imports use negative UIDs and have no copy on the server
+        # Negative UIDs (e.g. imports) have no known copy on the server
         uids_by_folder = defaultdict(list)
         for rec in recs:
             if rec[uid_key] and rec[uid_key] > 0:
@@ -979,10 +980,15 @@ def _delete_from_mail_servers(records, accounts_by_name, source_key="source", fo
 
         try:
             password = decrypt_password(account["password_encrypted"])
+            states = query(
+                "SELECT folder, mailbox_key FROM fetch_state WHERE account_id = :id",
+                {"id": account["id"]},
+            ).mappings().all()
+            keys = {state["folder"]: state["mailbox_key"] for state in states}
             with ImapConnection.for_account(account, password) as conn:
                 for folder, uids in uids_by_folder.items():
                     try:
-                        delete_messages(conn, folder, uids)
+                        delete_messages(conn, folder, uids, account=account, expected_key=keys.get(folder))
                     except Exception as e:
                         log_error("Retention", f"Failed to delete from IMAP folder {folder}: {e}")
         except Exception as e:

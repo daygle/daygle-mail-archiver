@@ -56,6 +56,12 @@ class _VirusScanner:
         return "quarantine"
 
 
+@pytest.fixture(autouse=True)
+def _no_released_messages(monkeypatch):
+    """The fake databases below hold no message waiting for a new UID."""
+    monkeypatch.setattr(worker, "adopt_archived_copy", lambda *a: None)
+
+
 def test_worker_duplicate_quarantine_is_idempotent(monkeypatch):
     """A repeated scan of the same identity succeeds without a second row."""
     state = {"quarantine_keys": set(), "quarantine_attempts": 0, "email_inserts": 0}

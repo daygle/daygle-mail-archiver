@@ -440,7 +440,7 @@ def _setup_deletion(monkeypatch, rows, conn=None):
             deleted.extend(params["ids"])
             return FakeResult([{"id": i} for i in params["ids"]])
         if "FROM quarantined_emails" in sql:
-            return FakeResult([row for row in rows if row["id"] in params["ids"]])
+            return FakeResult([{"mailbox_key": None, **row} for row in rows if row["id"] in params["ids"]])
         if "FROM fetch_accounts" in sql:
             return FakeResult([IMAP_ACCOUNT])
         raise AssertionError(f"Unexpected query: {str(sql)[:120]}")
@@ -469,6 +469,18 @@ def test_delete_quarantined_negative_uid_is_db_only(monkeypatch):
     assert count == 1
     assert deleted == [3]
     assert any("no mail server copy" in e for e in errors)
+
+
+def test_delete_quarantined_is_refused_when_the_folder_was_renumbered(monkeypatch):
+    rows = [{"id": 4, "source": "acct", "folder": "INBOX", "uid": 9, "mailbox_key": "u@h/7"}]
+    conn = FakeIMAP()
+    conn.response = lambda name: (name, [b"8"])
+    deleted, _ = _setup_deletion(monkeypatch, rows, conn)
+
+    count, errors = _delete([4])
+    assert count == 0 and deleted == []
+    assert "renumbered" in errors[0]
+    assert not any(call[0] == "STORE" for call in conn.calls)
 
 
 def test_delete_quarantined_uses_one_connection_and_quotes_folders(monkeypatch):

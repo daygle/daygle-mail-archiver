@@ -57,6 +57,9 @@ CREATE INDEX IF NOT EXISTS emails_created_at_idx ON emails(created_at DESC);
 CREATE INDEX IF NOT EXISTS emails_sender_idx ON emails(sender);
 CREATE INDEX IF NOT EXISTS emails_virus_detected_idx ON emails(virus_detected) WHERE virus_detected = TRUE;
 
+-- Finds an archived message without a server copy when it is fetched again
+CREATE INDEX IF NOT EXISTS emails_no_server_copy_idx ON emails(source, folder, signature) WHERE uid < 0;
+
 -- ----------------------------
 -- fetch_accounts
 -- Supports multiple email fetch methods: IMAP, Gmail API, O365 API
@@ -100,16 +103,20 @@ CREATE INDEX IF NOT EXISTS fetch_accounts_enabled_idx ON fetch_accounts(enabled)
 
 -- ----------------------------
 -- fetch_state
--- Tracks last UID/token per folder per account
+-- Tracks last UID/token per folder per account. mailbox_key identifies the IMAP
+-- mailbox and folder numbering (UIDVALIDITY) that last_uid belongs to.
 -- ----------------------------
 CREATE TABLE IF NOT EXISTS fetch_state (
     account_id INTEGER NOT NULL REFERENCES fetch_accounts(id) ON DELETE CASCADE,
     folder TEXT NOT NULL,
     last_uid INTEGER NOT NULL DEFAULT 0,
     last_sync_token TEXT, -- For Gmail/O365 sync tokens
+    mailbox_key TEXT,
 
     PRIMARY KEY (account_id, folder)
 );
+
+ALTER TABLE fetch_state ADD COLUMN IF NOT EXISTS mailbox_key TEXT;
 
 -- ----------------------------
 -- email_uid_aliases

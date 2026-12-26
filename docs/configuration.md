@@ -58,6 +58,8 @@ Register the redirect URI displayed in the Fetch Account edit form with Google o
 
 ## Mail server certificates
 
+If a mail server renumbers a folder, or you change an IMAP account's host or username, the worker reads the affected folders again from the start so that no mail is missed. Messages that are already archived are recognised and not stored twice, but the first sync afterwards can take a while. Deleting from the mail server is refused for such a folder until it has been synced again.
+
 IMAP connections verify the server certificate, for both SSL and STARTTLS. If your mail server uses a private or self-signed certificate, mount its CA certificate into the `api` and `worker` containers and point `SSL_CERT_FILE` at a bundle that contains it. The bundle replaces the system's list for these connections, so include the public CAs too if you also fetch from public providers:
 
 ```yaml
