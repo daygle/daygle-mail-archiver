@@ -161,9 +161,9 @@ The **Logs** page requires `view_logs` and provides searchable, paginated audit 
 Stay informed about critical system events with the built-in alert system:
 
 ### Alert Types
-- **Security Alerts**: Virus detections, authentication failures, suspicious activity
-- **System Alerts**: Service failures, configuration errors, performance issues
-- **Operational Alerts**: Account sync failures, retention cleanup status, maintenance notifications
+- **Security Alerts**: Virus detections, emails quarantined or restored by a user
+- **System Alerts**: ClamAV failures, recovery and configuration errors, low disk space
+- **Operational Alerts**: Account sync failures
 
 ### Email Configuration
 - **SMTP Support**: Configure any SMTP server (Gmail, Outlook, custom)
@@ -179,7 +179,6 @@ Stay informed about critical system events with the built-in alert system:
 - **Low disk space alerts**: Raised when the database disk has less than 10% free (at most 20 GB), then once a day until space is freed
 - **Repeated alerts**: The worker emails the first alert of a kind immediately and combines repeats into one summary at most every 15 minutes
 - **Email delivery**: Separate from alert creation; eligible enabled users with the required permission, an email address, and notifications enabled can receive email alerts
-- **Trigger-aware callers**: Provider, ClamAV, quarantine, and other alert-producing workflows use the configured trigger settings
 
 Configure SMTP settings in **Global Settings** → **SMTP Email Configuration**, then enable user email notifications where required. A disabled trigger suppresses creation of the corresponding in-app alert; changing severity does not itself enable email delivery.
 
@@ -346,7 +345,7 @@ This project is licensed under the MIT License. See the LICENSE file for details
 - Configure email alerts for security monitoring
 - Set up regular backups
 
-The system provides real-time security alerts for virus detections, authentication failures, and system anomalies. Configure SMTP settings to receive immediate email notifications of security events.
+The system provides real-time alerts for virus detections, quarantine changes, and system problems. Configure SMTP settings to receive immediate email notifications of security events.
 
 See [SECURITY.md](SECURITY.md) for the security policy, vulnerability reporting process, and supported versions, and [Security Notes](https://github.com/daygle/daygle-mail-archiver/wiki/Security-Notes) for complete security guidelines.
 

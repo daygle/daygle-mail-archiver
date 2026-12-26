@@ -513,13 +513,7 @@ INSERT INTO alert_triggers (trigger_key, name, description, alert_type, enabled)
     ('clamav_unavailable', 'ClamAV Unavailable', 'Alert when ClamAV service is unavailable', 'warning', TRUE),
     ('clamav_config_error', 'ClamAV Configuration Error', 'Alert when ClamAV configuration cannot be loaded', 'error', TRUE),
     ('low_disk_space', 'Low Disk Space', 'Alert when disk space is running low', 'warning', TRUE),
-    ('worker_error', 'Worker Error', 'Alert when email worker encounters an error', 'error', TRUE),
     ('account_sync_error', 'Account Sync Error', 'Alert when email account synchronization fails', 'error', TRUE),
-    ('smtp_error', 'SMTP Error', 'Alert when email sending fails', 'warning', TRUE),
-    ('email_processed', 'Email Processed Successfully', 'Alert when an email is successfully processed and archived', 'success', FALSE),
-    ('backup_completed', 'Backup Completed', 'Alert when a system backup completes successfully', 'success', FALSE),
-    ('system_startup', 'System Startup', 'Alert when the system starts up successfully', 'info', FALSE),
-    ('maintenance_mode', 'Maintenance Mode', 'Alert when maintenance mode is enabled or disabled', 'info', TRUE),
     ('email_quarantined', 'Email Quarantined', 'Alert when an email is manually quarantined by a user', 'warning', TRUE),
     ('quarantine_restored', 'Quarantine Restored', 'Alert when a quarantined email is restored by a user', 'warning', TRUE),
     ('clamav_recovered', 'ClamAV Recovered', 'Alert when ClamAV service becomes available again after being unavailable', 'info', TRUE)
@@ -528,6 +522,13 @@ ON CONFLICT (trigger_key) DO UPDATE SET
     description = EXCLUDED.description;
 -- NOTE: alert_type and enabled are intentionally NOT overwritten on conflict so
 -- re-applying the schema preserves administrator customisations.
+
+-- Remove triggers from earlier versions that nothing ever raised. Alerts do not
+-- reference this table, so existing alerts are kept.
+DELETE FROM alert_triggers
+WHERE trigger_key IN (
+    'worker_error', 'smtp_error', 'email_processed', 'backup_completed', 'system_startup', 'maintenance_mode'
+);
 
 -- ----------------------------
 -- Indexes from earlier versions that duplicated a primary key or unique constraint
