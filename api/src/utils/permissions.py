@@ -4,6 +4,7 @@ from fastapi import Request, HTTPException, Depends
 
 from .db import query
 from .logger import log
+from .web import require_login
 
 
 class PermissionChecker:
@@ -74,7 +75,17 @@ class PermissionChecker:
 # FastAPI dependencies
 # -----------------------------
 def require_permission(permission: str):
-    async def dependency(request: Request):
+    """Dependency that sends anonymous visitors to the login page and rejects
+    logged-in users who lack ``permission``.
+
+    It is a plain function so that FastAPI runs its database query in the thread
+    pool instead of blocking the event loop.
+    """
+    def dependency(request: Request):
+        if not require_login(request):
+            if request.url.path.startswith("/api/"):
+                raise HTTPException(status_code=401, detail="Unauthorized")
+            raise HTTPException(status_code=303, headers={"Location": "/login"})
         checker = PermissionChecker(request)
         if not checker.has_permission(permission):
             username = request.session.get("username", "unknown")
@@ -217,6 +228,27 @@ def check_privileged_role_assignment(request: Request, role_ids) -> Optional[str
             "You cannot assign roles that grant permissions you do not hold: "
             + ", ".join(missing)
         )
+    return None
+
+
+def check_privileged_user_target(request: Request, user_id: int) -> Optional[str]:
+    """Validate that the acting user may edit, disable or delete another user.
+
+    Resetting the password of an administrator is as good as being granted their
+    role, so an account holding privileged permissions can only be changed by
+    someone who holds them too. Returns an error message, or None when allowed.
+    Fails closed on database errors.
+    """
+    held = set(PermissionChecker(request).get_user_permissions())
+    try:
+        rows = query("SELECT role_id FROM user_roles WHERE user_id = :id", {"id": user_id}).mappings().all()
+        target_privileged = _load_privileged_permissions_for_roles({int(row["role_id"]) for row in rows})
+    except Exception:
+        return "Failed to validate roles."
+
+    missing = sorted(target_privileged - held)
+    if missing:
+        return "You cannot modify a user who holds permissions you do not: " + ", ".join(missing)
     return None
 
 

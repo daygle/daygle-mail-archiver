@@ -244,9 +244,7 @@ What the update script does:
 - Rebuilds and restarts containers (with fallback to `--no-cache` and build-cache pruning on failure)
 - Applies the idempotent database schema after the containers start
 
-The update script does not automatically create a full database backup and can modify the local Git checkout. Review the script and create a backup before production updates.
-
-Important: the update script does NOT automatically create a full database backup. You should create a backup before updating if you need to preserve the database state. Use the provided backup script before running `update.sh`:
+Important: the update script does **not** create a database backup, and it can modify the local Git checkout. Review the script, and back up before running `update.sh`:
 
 ```bash
 # Create a full system backup (database + config)
@@ -268,7 +266,6 @@ The check exits non-zero when a tag can be bumped, and `.github/workflows/base-i
 
 ```yaml
 # docker-compose.yml
-image: postgres:17            # -> postgres:19
 image: clamav/clamav:latest   # -> clamav/clamav:1.5.5
 ```
 
@@ -291,7 +288,7 @@ Fetch accounts using the Gmail API or Office 365 Graph API require an OAuth2 app
 2. Give the app a name, select the supported account types, and leave the Redirect URI blank for now.
 3. After creating the app, note the **Application (client) ID** - this is your **OAuth Client ID**.
 4. Go to **Certificates & secrets** → **New client secret**, create a secret, and copy the **Value** - this is your **OAuth Client Secret**.
-5. Go to **API permissions** → **Add a permission** → **Microsoft Graph** → **Delegated permissions** → add `Mail.Read` and `offline_access`.  Click **Grant admin consent** if required.
+5. Go to **API permissions** → **Add a permission** → **Microsoft Graph** → **Delegated permissions** → add `Mail.ReadWrite` and `offline_access`.  Click **Grant admin consent** if required.
 6. In Daygle Mail Archiver: go to **Fetch Accounts**, create a new **Office 365 API** account, enter the Client ID and Secret, and save.
 7. Open the account for editing.  The **Redirect URI** (e.g. `http://your-host:8000/oauth/o365/callback/<id>`) is shown in the OAuth Configuration section.
 8. Back in Azure: **Authentication** → **Add a platform** → **Web** → paste the Redirect URI, then save.
@@ -311,7 +308,7 @@ Fetch accounts using the Gmail API or Office 365 Graph API require an OAuth2 app
 
 ---
 
-
+## 🤝 Contributing
 
 Contributions are welcome! Please:
 

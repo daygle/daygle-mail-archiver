@@ -6,16 +6,19 @@ import tempfile
 import urllib.parse
 import zipfile
 import mailbox
+import re
+from datetime import datetime, timezone
 from email import message_from_bytes
 from fastapi import APIRouter, Request, Form, UploadFile, File
-from fastapi.responses import RedirectResponse, StreamingResponse, HTMLResponse
-from imaplib import IMAP4, IMAP4_SSL
+from fastapi.responses import RedirectResponse, StreamingResponse, HTMLResponse, JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from ..utils.db import query, execute, transaction
-from ..utils.email_parser import decompress, parse_email, compute_signature, get_attachment_parts
-from ..utils.crypto import decrypt_password
+from ..utils.email_parser import (
+    attachment_data, compute_signature, decode_header, decompress, get_attachment_parts, parse_email,
+)
+from ..utils.deletion import ARCHIVE, delete_from_db, delete_from_mail_server_and_db
 from ..utils.logger import log
 from ..utils.templates import templates
 from ..utils.table_prefs import get_hidden_columns
@@ -31,6 +34,7 @@ from ..utils.alerts import create_alert
 from ..utils.permissions import PermissionChecker, require_permission, PERMISSIONS
 from ..utils.i18n import request_gettext
 from ..utils.clamav_scanner import ClamAVScanner
+from ..utils.web import flash, require_login
 
 router = APIRouter()
 
@@ -47,16 +51,6 @@ def _get_import_scanner() -> ClamAVScanner:
     return _import_scanner
 
 
-def _scanner_requires_scan(scanner) -> bool:
-    """Return whether the scanner is configured to perform a scan.
-
-    The fallback keeps this helper compatible with small test doubles and older
-    scanner implementations while the production scanner exposes requires_scan.
-    """
-    requires_scan = getattr(scanner, "requires_scan", None)
-    return requires_scan() if callable(requires_scan) else scanner.is_enabled()
-
-
 def _scan_email_ids(ids: List[int], username: str) -> dict:
     """Scan archived emails and persist the result for each eligible row.
 
@@ -71,7 +65,7 @@ def _scan_email_ids(ids: List[int], username: str) -> dict:
 
     try:
         scanner = _get_import_scanner()
-        if not _scanner_requires_scan(scanner):
+        if not scanner.requires_scan():
             result["errors"].append("ClamAV scanning is disabled in Global Settings.")
             return result
     except Exception as exc:
@@ -180,14 +174,6 @@ def _scan_email_ids(ids: List[int], username: str) -> dict:
     return result
 
 
-def require_login(request: Request):
-    return "user_id" in request.session
-
-
-def flash(request: Request, message: str, category: str = 'info'):
-    request.session["flash"] = {"message": message, "type": category}
-
-
 VALID_EMAIL_FILTERS = {
     "missing_subject",
     "missing_sender",
@@ -292,17 +278,6 @@ def _build_import_flash(imported: int, rejected: int, errors: list, _=lambda x: 
     return _("No messages were imported."), "info"
 
 
-def _quote_imap_folder(folder: str) -> str:
-    """Quote an IMAP mailbox name when it needs escaping for the protocol.
-
-    imaplib does not quote arguments itself, so a folder containing spaces
-    (e.g. "Sent Items") would be sent as ``SELECT Sent Items`` and rejected
-    by the server.
-    """
-    if any(ch in folder for ch in (' ', '"', "\\", "\t")):
-        return '"' + folder.replace("\\", "\\\\").replace('"', r"\"") + '"'
-    return folder
-
 # Mapping of user-facing sort keys to actual DB column names (allowlist to prevent injection)
 VALID_EMAIL_SORT_COLUMNS = {
     "date": "date",
@@ -378,7 +353,7 @@ def list_emails(
 
     if q:
         where.append(
-            "to_tsvector('simple', coalesce(subject,'') || ' ' || coalesce(sender,'') || ' ' || coalesce(recipients,'')) @@ plainto_tsquery(:q)"
+            "to_tsvector('simple', coalesce(subject,'') || ' ' || coalesce(sender,'') || ' ' || coalesce(recipients,'')) @@ plainto_tsquery('simple', :q)"
         )
         params["q"] = q
 
@@ -631,10 +606,7 @@ def _insert_raw_email(raw: bytes, request: Request, source: str = "import", fold
         date_parsed = parse_email_date(date_header)
 
         compressed_raw = gzip.compress(raw)
-        try:
-            sig = compute_signature(raw)
-        except Exception:
-            sig = None
+        sig = compute_signature(raw)
 
         # Virus scanning. virus_scanned is only true when a scan actually ran
         # against clamd (see ClamAVScanner.scan) so an unavailable daemon never
@@ -647,7 +619,9 @@ def _insert_raw_email(raw: bytes, request: Request, source: str = "import", fold
         scanner = _get_import_scanner()
         if scanner.requires_scan():
             virus_detected, virus_name, scan_timestamp, virus_scanned = scanner.scan(raw)
-            if not virus_scanned:
+            # Messages over the configured scan size can never be scanned; they are
+            # stored and stay marked as unscanned.
+            if not virus_scanned and not scanner.exceeds_scan_limit(raw):
                 log(
                     "error",
                     "Import",
@@ -679,10 +653,20 @@ Folder: {folder}""",
         # Use negative UIDs for imported emails so they can never collide with
         # fetched emails (which use positive UIDs). The uid is derived from
         # MIN(uid)-1, which is racy under concurrent imports - retry a few times
-        # (recomputing the uid) if another import claimed the same slot.
+        # (recomputing the uid) if another import claimed the same slot. UIDs of
+        # quarantined emails stay reserved so those can always be restored.
         def _next_import_uid() -> int:
             row = query(
-                "SELECT COALESCE(MIN(uid) - 1, -1) AS next_uid FROM emails WHERE source = :source AND folder = :folder AND uid < 0",
+                """
+                SELECT COALESCE(MIN(uid) - 1, -1) AS next_uid
+                FROM (
+                    SELECT uid FROM emails
+                    WHERE source = :source AND folder = :folder AND uid < 0
+                    UNION ALL
+                    SELECT original_uid FROM quarantined_emails
+                    WHERE original_source = :source AND original_folder = :folder AND original_uid < 0
+                ) AS used
+                """,
                 {"source": source, "folder": folder},
             ).mappings().first()
             return int(row["next_uid"]) if row else -1
@@ -703,7 +687,9 @@ Folder: {folder}""",
                         "uid": uid,
                         "subject": parsed["headers"].get("subject", ""),
                         "sender": parsed["headers"].get("from", ""),
-                        "recipients": parsed["headers"].get("to", ""),
+                        "recipients": ", ".join(
+                            value for value in (parsed["headers"].get("to"), parsed["headers"].get("cc")) if value
+                        ),
                         "date": parsed["headers"].get("date", ""),
                         "date_parsed": date_parsed,
                         "message_id": parsed["headers"].get("message_id", "") or None,
@@ -734,8 +720,74 @@ Folder: {folder}""",
         return "error"
 
 
+MBOX_EXTENSIONS = (".mbox", ".mbx")
+
+
+class _ImportResult:
+    """Counters and per-file issues collected while importing uploads."""
+
+    def __init__(self, request: Request, source: str, folder: str):
+        self._request = request
+        self._source = source
+        self._folder = folder
+        self.imported = 0
+        self.rejected = 0
+        self.errors: List[str] = []
+
+    def add_message(self, raw: bytes, label: str) -> None:
+        status = _insert_raw_email(raw, self._request, source=self._source, folder=self._folder)
+        imported, rejected, error = _record_insert_result(status, label)
+        self.imported += imported
+        self.rejected += rejected
+        if error:
+            self.errors.append(error)
+
+    def add_mbox(self, content: bytes, label: str) -> None:
+        for raw in _iter_mbox_messages(content):
+            self.add_message(raw, label)
+
+    def add_zip(self, content: bytes, label: str) -> None:
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            for info in archive.infolist():
+                if info.is_dir():
+                    continue
+                member_label = f"{label}:{info.filename}"
+                try:
+                    self._add_zip_member(archive, info, member_label)
+                except Exception as e:
+                    self.errors.append(f"{member_label}: {str(e)}")
+
+    def _add_zip_member(self, archive, info, label: str) -> None:
+        name = info.filename.lower()
+        if name.endswith((".msg", ".pst")):
+            self.errors.append(_unsupported_format(label, name))
+            return
+        if not name.endswith((".eml", *MBOX_EXTENSIONS)):
+            return  # non-email entries inside the archive are ignored
+
+        # Zip-bomb guard: check the declared size first, then also cap the actual
+        # decompression because a crafted archive can lie about its size.
+        content = b""
+        if info.file_size <= MAX_IMPORT_FILE_SIZE:
+            with archive.open(info) as member:
+                content = member.read(MAX_IMPORT_FILE_SIZE + 1)
+        if info.file_size > MAX_IMPORT_FILE_SIZE or len(content) > MAX_IMPORT_FILE_SIZE:
+            self.errors.append(f"{label}: entry too large (max {MAX_IMPORT_FILE_SIZE // (1024 * 1024)} MB)")
+        elif name.endswith(".eml"):
+            self.add_message(content, label)
+        else:
+            self.add_mbox(content, label)
+
+
+def _unsupported_format(label: str, name: str) -> str:
+    # Outlook .msg is an OLE container and .pst a database, not RFC822.
+    return f"{label}: {'.msg' if name.endswith('.msg') else 'PST'} files are not supported"
+
+
+# Deliberately not ``async``: parsing, scanning and inserting are blocking, so
+# FastAPI must run this in a worker thread to keep serving other requests.
 @router.post("/emails/import-export")
-async def import_emails(request: Request, source: str = Form("import"), folder: str = Form("INBOX"), files: List[UploadFile] = File(...)):
+def import_emails(request: Request, source: str = Form("import"), folder: str = Form("INBOX"), files: List[UploadFile] = File(...)):
     _ = request_gettext(request)
     if not require_login(request):
         return RedirectResponse("/login", status_code=303)
@@ -744,117 +796,30 @@ async def import_emails(request: Request, source: str = Form("import"), folder: 
     if not checker.has_permission("import_emails"):
         return HTMLResponse("Access denied: Insufficient permissions to import emails", status_code=403)
 
-    imported = 0
-    rejected = 0
-    errors = []
-
+    result = _ImportResult(request, source, folder)
     for upload in files:
         filename = upload.filename or ""
-        lower = filename.lower()
-        # Read at most MAX_IMPORT_FILE_SIZE + 1 bytes so an oversized upload is
-        # rejected instead of being read fully into memory.
-        content = await upload.read(MAX_IMPORT_FILE_SIZE + 1)
-        if len(content) > MAX_IMPORT_FILE_SIZE:
-            errors.append(f"{filename}: file too large (max {MAX_IMPORT_FILE_SIZE // (1024 * 1024)} MB)")
-            continue
-
+        name = filename.lower()
         try:
-            if lower.endswith(".eml") or upload.content_type == "message/rfc822":
-                status = _insert_raw_email(content, request, source=source, folder=folder)
-                _imp, _rej, _err = _record_insert_result(status, filename)
-                imported += _imp
-                rejected += _rej
-                if _err:
-                    errors.append(_err)
-
-            elif lower.endswith(".mbox") or lower.endswith(".mbx") or upload.content_type == "application/mbox":
-                try:
-                    for raw in _iter_mbox_messages(content):
-                        status = _insert_raw_email(raw, request, source=source, folder=folder)
-                        _imp, _rej, _err = _record_insert_result(status, filename)
-                        imported += _imp
-                        rejected += _rej
-                        if _err:
-                            errors.append(_err)
-                except Exception as e:
-                    errors.append(f"{filename}: failed to parse mbox ({str(e)})")
-
-            elif lower.endswith(".zip") or upload.content_type == "application/zip":
-                try:
-                    with zipfile.ZipFile(io.BytesIO(content)) as zf:
-                        for info in zf.infolist():
-                            if info.is_dir():
-                                continue
-                            inner_name = info.filename
-                            inner_lower = inner_name.lower()
-                            # Zip-bomb guard: the archive metadata declares the
-                            # uncompressed size before any data is read, so an
-                            # oversized entry is rejected up front instead of
-                            # being inflated fully into memory.
-                            if info.file_size > MAX_IMPORT_FILE_SIZE:
-                                errors.append(
-                                    f"{filename}:{inner_name}: entry too large "
-                                    f"(max {MAX_IMPORT_FILE_SIZE // (1024 * 1024)} MB)"
-                                )
-                                continue
-                            try:
-                                # Read the entry through a capped stream: a
-                                # crafted archive can lie about its size in the
-                                # central directory, so also bound the actual
-                                # decompression rather than trusting metadata
-                                # alone (a valid oversized entry is still caught
-                                # by the check below).
-                                with zf.open(info) as member:
-                                    fcontent = member.read(MAX_IMPORT_FILE_SIZE + 1)
-                                if len(fcontent) > MAX_IMPORT_FILE_SIZE:
-                                    errors.append(
-                                        f"{filename}:{inner_name}: entry too large "
-                                        f"(max {MAX_IMPORT_FILE_SIZE // (1024 * 1024)} MB)"
-                                    )
-                                    continue
-                                if inner_lower.endswith(".eml"):
-                                    status = _insert_raw_email(fcontent, request, source=source, folder=folder)
-                                    _imp, _rej, _err = _record_insert_result(status, f"{filename}:{inner_name}")
-                                    imported += _imp
-                                    rejected += _rej
-                                    if _err:
-                                        errors.append(_err)
-                                elif inner_lower.endswith(".mbox") or inner_lower.endswith(".mbx"):
-                                    for raw in _iter_mbox_messages(fcontent):
-                                        status = _insert_raw_email(raw, request, source=source, folder=folder)
-                                        _imp, _rej, _err = _record_insert_result(status, f"{filename}:{inner_name}")
-                                        imported += _imp
-                                        rejected += _rej
-                                        if _err:
-                                            errors.append(_err)
-                                elif inner_lower.endswith(".msg"):
-                                    # Outlook .msg is an OLE container, not RFC822
-                                    errors.append(f"{filename}:{inner_name}: .msg files are not supported")
-                                elif inner_lower.endswith(".pst"):
-                                    # PST support removed - do not attempt to parse
-                                    errors.append(f"{filename}:{inner_name}: PST files are not supported")
-                                else:
-                                    # Non-email entries inside the archive are ignored
-                                    continue
-                            except Exception as e:
-                                errors.append(f"{filename}:{inner_name}: {str(e)}")
-                except Exception as e:
-                    errors.append(f"{filename}: zip extraction failed ({str(e)})")
-
-            elif lower.endswith(".msg"):
-                # Outlook .msg is an OLE container, not RFC822 - unsupported
-                errors.append(f"{filename}: .msg files are not supported")
-
-            elif lower.endswith(".pst"):
-                # PST support removed - do not attempt to parse PST files
-                errors.append(f"{filename}: PST files are not supported")
-
+            # Read at most MAX_IMPORT_FILE_SIZE + 1 bytes so an oversized upload is
+            # rejected instead of being read fully into memory.
+            content = upload.file.read(MAX_IMPORT_FILE_SIZE + 1)
+            if len(content) > MAX_IMPORT_FILE_SIZE:
+                result.errors.append(f"{filename}: file too large (max {MAX_IMPORT_FILE_SIZE // (1024 * 1024)} MB)")
+            elif name.endswith(".eml") or upload.content_type == "message/rfc822":
+                result.add_message(content, filename)
+            elif name.endswith(MBOX_EXTENSIONS) or upload.content_type == "application/mbox":
+                result.add_mbox(content, filename)
+            elif name.endswith(".zip") or upload.content_type == "application/zip":
+                result.add_zip(content, filename)
+            elif name.endswith((".msg", ".pst")):
+                result.errors.append(_unsupported_format(filename, name))
             else:
-                errors.append(f"{filename}: unsupported file type")
+                result.errors.append(f"{filename}: unsupported file type")
         except Exception as e:
-            errors.append(f"{filename}: {str(e)}")
+            result.errors.append(f"{filename}: {str(e)}")
 
-    flash(request, *_build_import_flash(imported, rejected, errors, _))
+    flash(request, *_build_import_flash(result.imported, result.rejected, result.errors, _))
 
     return RedirectResponse("/emails", status_code=303)
 
@@ -1056,8 +1021,8 @@ def download_attachment(request: Request, email_id: int, index: int):
         return HTMLResponse("Attachment not found", status_code=404)
 
     part = attachment_parts[index]
-    data = part.get_payload(decode=True) or b""
-    raw_filename = part.get_filename() or f"attachment-{index}"
+    data = attachment_data(part)
+    raw_filename = decode_header(part.get_filename()) or f"attachment-{index}"
     # Sanitise: strip directory components and replace any remaining path separators
     filename = os.path.basename(raw_filename).replace("/", "_").replace("\\", "_") or f"attachment-{index}"
     content_type = part.get_content_type() or "application/octet-stream"
@@ -1093,18 +1058,15 @@ def verify_email(request: Request, email_id: int):
 
     current_sig = None
     if row["raw_email"] is not None:
-        raw = decompress(row["raw_email"], row["compressed"])
         try:
-            current_sig = compute_signature(raw)
-        except Exception:
-            current_sig = None
+            current_sig = compute_signature(decompress(row["raw_email"], row["compressed"]))
+        except Exception as e:
+            log("error", "Emails", f"Failed to decompress email ID {email_id}: {str(e)}", "")
 
     stored_sig = row.get("signature")
 
     match = (stored_sig is not None and current_sig is not None and stored_sig == current_sig)
 
-    # Return JSON result
-    from fastapi.responses import JSONResponse
     return JSONResponse({"id": email_id, "match": match, "stored_signature": stored_sig, "current_signature": current_sig})
 
 
@@ -1205,14 +1167,14 @@ def perform_delete(
         ids = [ids]
 
     if mode == "db":
-        deleted = _delete_emails_from_db(ids)
+        deleted = delete_from_db(ARCHIVE, ids)
         username = request.session.get("username", "unknown")
         log("warning", "Emails", f"User '{username}' deleted {deleted} email(s) from database (IDs: {ids})", "")
         flash(request, _("Deleted {0} email(s) from the database.").format(deleted), 'success')
         return RedirectResponse("/emails", status_code=303)
 
     elif mode == "imap":
-        deleted, errors = _delete_emails_from_mail_server_and_db(ids)
+        deleted, errors = delete_from_mail_server_and_db(ARCHIVE, ids)
 
         username = request.session.get("username", "unknown")
         if errors:
@@ -1356,182 +1318,24 @@ def _quarantine_emails(ids: List[int], quarantined_by: str) -> int:
     return quarantined_count
 
 
-def _delete_emails_from_db(ids: List[int]) -> int:
-    """Delete emails from the database only. Returns number of emails deleted."""
-    if not ids:
-        return 0
-    
-    # Delete all at once for better performance
-    placeholders = ",".join(f":id{i}" for i in range(len(ids)))
-    params = {f"id{i}": email_id for i, email_id in enumerate(ids)}
-    
-    result = query(
-        f"DELETE FROM emails WHERE id IN ({placeholders}) RETURNING id",
-        params,
-    )
-    deleted = len(result.all())
-    
-    # Track deletion statistics
-    if deleted > 0:
-        execute(
-            """
-            INSERT INTO deletion_stats (deletion_date, deletion_type, count, deleted_from_mail_server)
-            VALUES (CURRENT_DATE, 'manual', :count, FALSE)
-            ON CONFLICT (deletion_date, deletion_type, deleted_from_mail_server)
-            DO UPDATE SET count = deletion_stats.count + EXCLUDED.count
-            """,
-            {"count": deleted},
-        )
-    
-    return deleted
+# Anything that would be read as the start of the next message inside an mbox.
+_MBOX_FROM_LINE = re.compile(rb"^(>*From )", re.MULTILINE)
 
 
-def _delete_emails_from_mail_server_and_db(ids: List[int]) -> tuple[int, list[str]]:
-    """
-    Delete emails from mail server (IMAP/Gmail/O365) and then from DB.
-    Returns (deleted_count, errors).
-    """
-    errors: list[str] = []
-    deleted = 0
-    server_deleted = 0
-    db_only_deleted = 0
+def _write_mbox_message(spool, raw: bytes) -> None:
+    """Append one message in the mboxrd format, escaping body "From " lines."""
+    try:
+        # Only the Date header is needed for the "From " line; full parse_email
+        # would decode every attachment into memory.
+        date_header = message_from_bytes(raw).get("Date")
+        sent = parse_email_date(str(date_header)) if date_header else None
+    except Exception:
+        sent = None
+    sent = (sent or datetime.now(timezone.utc)).astimezone(timezone.utc)
 
-    for mid in ids:
-        email_row = query(
-            """
-            SELECT id, source, folder, uid
-            FROM emails
-            WHERE id = :id
-            """,
-            {"id": mid},
-        ).mappings().first()
-
-        if not email_row:
-            errors.append(f"Email {mid} not found")
-            continue
-
-        account = query(
-            """
-            SELECT name, host, port, username, password_encrypted,
-                   use_ssl, require_starttls, account_type
-            FROM fetch_accounts
-            WHERE name = :name
-            """,
-            {"name": email_row["source"]},
-        ).mappings().first()
-
-        if not account:
-            # The fetch account no longer exists, so the mail server copy cannot
-            # be addressed; remove the database record rather than failing.
-            query("DELETE FROM emails WHERE id = :id", {"id": mid})
-            deleted += 1
-            db_only_deleted += 1
-            errors.append(
-                f"Email {mid}: fetch account '{email_row['source']}' no longer exists; "
-                f"deleted from database only"
-            )
-            continue
-
-        # Gmail/O365 accounts are API-based (no IMAP mailbox to delete from);
-        # fall back to removing the database record only rather than failing.
-        account_type = account.get("account_type", "imap")
-        if account_type != "imap":
-            query("DELETE FROM emails WHERE id = :id", {"id": mid})
-            deleted += 1
-            db_only_deleted += 1
-            errors.append(
-                f"Email {mid}: mail server deletion not supported for "
-                f"{account_type} accounts; deleted from database only"
-            )
-            continue
-
-        # Imported emails use negative synthetic UIDs and have no mail server
-        # copy - treat them like the account_type fallback above instead of
-        # attempting an IMAP UID STORE with a negative UID (which errors and
-        # would leave the email undeletable forever).
-        if email_row["uid"] is None or email_row["uid"] <= 0:
-            query("DELETE FROM emails WHERE id = :id", {"id": mid})
-            deleted += 1
-            db_only_deleted += 1
-            errors.append(
-                f"Email {mid}: no mail server copy (imported email); "
-                f"deleted from database only"
-            )
-            continue
-
-        conn = None
-        try:
-            # Connect to IMAP using same style as /fetch_accounts/test
-            if account["use_ssl"]:
-                conn = IMAP4_SSL(account["host"], account["port"])
-            else:
-                conn = IMAP4(account["host"], account["port"])
-                if account["require_starttls"]:
-                    conn.starttls()
-
-            password = decrypt_password(account["password_encrypted"])
-            conn.login(account["username"], password)
-
-            # Select the folder and delete by UID (quote the folder name so
-            # mailboxes containing spaces, e.g. "Sent Items", are accepted)
-            folder = email_row["folder"]
-            conn.select(_quote_imap_folder(folder))
-
-            uid_str = str(email_row["uid"])
-            typ, _ = conn.uid("STORE", uid_str, "+FLAGS", r"(\Deleted)")
-            if typ != "OK":
-                raise RuntimeError(f"Failed to flag email {mid} for deletion on mail server")
-
-            typ, _ = conn.expunge()
-            if typ != "OK":
-                raise RuntimeError(f"Failed to expunge email {mid} on mail server")
-
-            # Only delete from DB if IMAP delete succeeded
-            query(
-                "DELETE FROM emails WHERE id = :id",
-                {"id": mid},
-            )
-            deleted += 1
-            server_deleted += 1
-
-        except Exception as e:
-            errors.append(f"Email {mid}: {str(e)}")
-        finally:
-            # Ensure connection is closed even if errors occur
-            if conn:
-                try:
-                    conn.logout()
-                except Exception:
-                    pass
-
-    # Track deletion statistics (server deletions and DB-only fallbacks separately)
-    if server_deleted > 0:
-        execute(
-            """
-            INSERT INTO deletion_stats (deletion_date, deletion_type, count, deleted_from_mail_server)
-            VALUES (CURRENT_DATE, 'manual', :count, TRUE)
-            ON CONFLICT (deletion_date, deletion_type, deleted_from_mail_server)
-            DO UPDATE SET count = deletion_stats.count + EXCLUDED.count
-            """,
-            {"count": server_deleted},
-        )
-    if db_only_deleted > 0:
-        execute(
-            """
-            INSERT INTO deletion_stats (deletion_date, deletion_type, count, deleted_from_mail_server)
-            VALUES (CURRENT_DATE, 'manual', :count, FALSE)
-            ON CONFLICT (deletion_date, deletion_type, deleted_from_mail_server)
-            DO UPDATE SET count = deletion_stats.count + EXCLUDED.count
-            """,
-            {"count": db_only_deleted},
-        )
-
-    return deleted, errors
-
-
-    # import routes moved earlier to avoid collision with /emails/{email_id}
-
-
+    spool.write(f"From - {sent.ctime()}\n".encode("ascii"))
+    spool.write(_MBOX_FROM_LINE.sub(rb">\1", raw))
+    spool.write(b"\n" if raw.endswith(b"\n") else b"\n\n")
 
 
 @router.post("/emails/export")
@@ -1548,7 +1352,7 @@ def export_emails(request: Request, q: str = Form(None), account: str = Form(Non
     where = []
     params = {}
     if q:
-        where.append("to_tsvector('simple', coalesce(subject,'') || ' ' || coalesce(sender,'') || ' ' || coalesce(recipients,'')) @@ plainto_tsquery(:q)")
+        where.append("to_tsvector('simple', coalesce(subject,'') || ' ' || coalesce(sender,'') || ' ' || coalesce(recipients,'')) @@ plainto_tsquery('simple', :q)")
         params["q"] = q
     if account:
         where.append("source = :account")
@@ -1610,19 +1414,7 @@ def export_emails(request: Request, q: str = Form(None), account: str = Form(Non
         if format == "mbox":
             for r in iter_rows():
                 raw = decompress(r["raw_email"], r["compressed"]) if r["raw_email"] is not None else b""
-                try:
-                    # Only the Date header is needed for the mbox "From " line;
-                    # full parse_email would decode every attachment into memory.
-                    date_hdr = message_from_bytes(raw).get("Date") or "-"
-                except Exception:
-                    date_hdr = "-"
-
-                from_line = f"From - {date_hdr}\n".encode("utf-8", errors="replace")
-                spool.write(from_line)
-                spool.write(raw)
-                if not raw.endswith(b"\n"):
-                    spool.write(b"\n")
-                spool.write(b"\n")
+                _write_mbox_message(spool, raw)
 
             log("info", "Export", f"User '{username}' exported emails as mbox", "")
             return StreamingResponse(

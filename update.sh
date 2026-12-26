@@ -184,8 +184,6 @@ check_for_updates() {
     fi
 }
 
-# (diff saving removed)
-
 # Function to stop containers
 stop_containers() {
     log_info "Stopping Daygle Mail Archiver containers..."
@@ -239,7 +237,7 @@ update_code() {
             log_warning "Merge had issues, attempting to fix..."
             
             # Remove deleted upstream files
-            deleted_files=$(git status --porcelain | grep -E "UD|DU" | awk '{print $2}')
+            deleted_files=$(git status --porcelain | grep -E "UD|DU" | awk '{print $2}' || true)
             if [ -n "$deleted_files" ]; then
                 echo "$deleted_files" | xargs rm -v 2>/dev/null || true
             fi
@@ -314,7 +312,7 @@ apply_schema() {
     if [ "$SKIP_START" = true ]; then
         log_info "Skipping database schema update (--skip-start flag set)"
         log_info "To apply schema updates manually, run:"
-        log_info "  $DOCKER_COMPOSE exec db psql -U ${POSTGRES_USER:-daygle_mail_archiver} -d ${POSTGRES_DB:-daygle_mail_archiver} -f /docker-entrypoint-initdb.d/schema.sql"
+        log_info "  ./update.sh --apply-db"
         return
     fi
 
@@ -329,10 +327,9 @@ apply_schema() {
     local attempts=0
     until $DOCKER_COMPOSE exec -T db pg_isready -U "$pg_user" -d "$pg_db" > /dev/null 2>&1; do
         if [ $attempts -ge 15 ]; then
-            log_warning "Database did not become ready in time - skipping schema update"
-            log_info "You can apply schema updates manually with:"
-            log_info "  $DOCKER_COMPOSE exec db psql -U $pg_user -d $pg_db -f /docker-entrypoint-initdb.d/schema.sql"
-            return
+            log_error "Database did not become ready in time - the schema was not updated"
+            log_info "Once the database is running, retry with: ./update.sh --apply-db"
+            exit 1
         fi
         sleep 2
         attempts=$((attempts + 1))
@@ -342,17 +339,19 @@ apply_schema() {
     # ALTER TABLE ... ADD COLUMN IF NOT EXISTS, INSERT ... ON CONFLICT DO NOTHING),
     # so it is safe to re-run against an existing database.
     # Suppress harmless NOTICE messages that appear when objects already exist.
+    # The file is piped in because the container's bind mount keeps pointing at the
+    # old file after git replaces it, until the container is recreated.
     local schema_output
     if schema_output=$($DOCKER_COMPOSE exec -T db \
             env PGOPTIONS="-c client_min_messages=WARNING" \
-            psql -U "$pg_user" -d "$pg_db" -q \
-            -f /docker-entrypoint-initdb.d/schema.sql 2>&1); then
+            psql -U "$pg_user" -d "$pg_db" -q -v ON_ERROR_STOP=1 \
+            < "$ROOT_DIR/db/schema.sql" 2>&1); then
         log_success "Database schema updated"
     else
-        log_warning "Schema update completed with errors:"
-        echo "$schema_output" | grep -iv "^notice:" || true
-        log_info "You can apply schema updates manually with:"
-        log_info "  $DOCKER_COMPOSE exec db psql -U $pg_user -d $pg_db -f /docker-entrypoint-initdb.d/schema.sql"
+        log_error "Schema update failed:"
+        echo "$schema_output"
+        log_info "After fixing the cause, retry with: ./update.sh --apply-db"
+        exit 1
     fi
 }
 
@@ -395,8 +394,6 @@ show_post_update_info() {
     log_info "View logs with: $DOCKER_COMPOSE logs -f"
     log_info "Stop services with: $DOCKER_COMPOSE down"
     echo ""
-    
-    # Local diffs disabled; nothing to show
 }
 
 # Parse command line arguments
@@ -488,8 +485,6 @@ main() {
                 exit 0
             fi
         fi
-        
-        # (local diff saving removed) proceed with update
         
         # Perform update
         stop_containers

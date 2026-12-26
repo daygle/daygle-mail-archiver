@@ -7,6 +7,7 @@ from ..utils.db import query
 from ..utils.templates import templates
 from ..utils.timezone import format_datetime, get_display_prefs
 from ..utils.permissions import require_permission, PERMISSIONS
+from ..utils.web import require_login
 
 router = APIRouter()
 
@@ -15,10 +16,6 @@ DEFAULT_PAGE_SIZE = 50
 MIN_PAGE_SIZE = 10
 MAX_PAGE_SIZE = 500
 MAX_FILTER_LENGTH = 200
-
-
-def require_login(request: Request):
-    return "user_id" in request.session
 
 
 @router.get("/logs")
@@ -201,4 +198,3 @@ def logs(
             "stats": stats,
         },
     )
-    

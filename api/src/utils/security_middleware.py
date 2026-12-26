@@ -338,10 +338,10 @@ def _is_session_check_skipped(path: str) -> bool:
 
 
 def session_is_current(user_id, session_version) -> bool:
-    """Return whether the session version matches the user's current version."""
+    """Return whether the session belongs to an enabled user and is not revoked."""
     try:
         row = query(
-            "SELECT session_version FROM users WHERE id = :id",
+            "SELECT session_version FROM users WHERE id = :id AND enabled",
             {"id": user_id},
         ).mappings().first()
     except Exception as exc:

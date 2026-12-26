@@ -52,3 +52,29 @@ def get_alert_trigger(trigger_key: str, query=None) -> tuple[bool, str] | None:
     value = (bool(result["enabled"]), result["alert_type"]) if result else None
     _cache[trigger_key] = (now + _CACHE_TTL_SECONDS, value)
     return value
+
+
+def create_alert(alert_type, title, message, details=None, trigger_key=None, *, query, execute, on_error):
+    """Insert a system alert, honouring the trigger configured for ``trigger_key``.
+
+    A disabled trigger suppresses the alert, and a configured severity replaces
+    ``alert_type``. Never raises: a failed insert is passed to ``on_error`` as a
+    message so it cannot interrupt email processing.
+    """
+    if trigger_key:
+        trigger = get_alert_trigger(trigger_key, query=query)
+        if trigger is not None:
+            enabled, alert_type = trigger
+            if not enabled:
+                return
+
+    try:
+        execute(
+            """
+            INSERT INTO alerts (alert_type, title, message, details)
+            VALUES (:alert_type, :title, :message, :details)
+            """,
+            {"alert_type": alert_type, "title": title, "message": message, "details": details},
+        )
+    except Exception as e:
+        on_error(f"Failed to create alert '{title}': {e}")

@@ -1,124 +1,57 @@
 """
 ClamAV scanner module for virus scanning of emails.
 """
-import sys
 import time
-from pathlib import Path
+from datetime import datetime, timezone
+from typing import Optional, Tuple
 
 import pyclamd
-from typing import Optional, Tuple
-from datetime import datetime, timezone
+from cryptography.fernet import Fernet
+
+from config import get_config
 from db import query, execute
 
-
-# Locate the repository-root ``shared`` package and make it importable, whether
-# running from the local checkout (worker/src/) or a container mount (worker
-# sources are copied to /app with /app/shared mounted alongside). See db.py.
-def _find_shared_root() -> Path:
-    current = Path(__file__).resolve().parent
-    while True:
-        if (current / "shared").is_dir():
-            return current
-        if current.parent == current:
-            raise ImportError("Cannot locate the shared/ package from " + str(__file__))
-        current = current.parent
-
-
-_shared_root = _find_shared_root()
-if str(_shared_root) not in sys.path:
-    sys.path.insert(0, str(_shared_root))
-
-from shared.clamav import (  # noqa: E402
-    scan_result_details,
+from shared import alert_triggers
+from shared.clamav import (
+    scan_result_details as _scan_result_details,
     MAX_SCAN_SIZE_DEFAULT,
     CLAMAV_SOCKET_TIMEOUT,
 )
-from shared.alert_triggers import get_alert_trigger  # noqa: E402
 
-# Back-compat alias: keep the historical module-level name working.
-_scan_result_details = scan_result_details
+
+def _log(level: str, message: str, details: str):
+    """Write a log entry; a logging failure must not break email processing."""
+    try:
+        execute(
+            """
+            INSERT INTO logs (timestamp, level, source, message, details)
+            VALUES (:ts, :level, 'ClamAV', :message, :details)
+            """,
+            {
+                "ts": datetime.now(timezone.utc),
+                "level": level,
+                "message": message[:500],
+                "details": details[:4000],
+            },
+        )
+    except Exception:
+        pass
 
 
 def log_warning(message: str, details: str = ""):
-    """Log warning message to database."""
-    try:
-        execute(
-            """
-            INSERT INTO logs (timestamp, level, source, message, details)
-            VALUES (:ts, :level, :source, :message, :details)
-            """,
-            {
-                "ts": datetime.now(timezone.utc),
-                "level": "warning",
-                "source": "ClamAV",
-                "message": message[:500],
-                "details": details[:4000],
-            },
-        )
-    except Exception:
-        # If logging fails, just continue - don't break email processing
-        pass
+    _log("warning", message, details)
 
 
 def log_info(message: str, details: str = ""):
-    """Log info message to database."""
-    try:
-        execute(
-            """
-            INSERT INTO logs (timestamp, level, source, message, details)
-            VALUES (:ts, :level, :source, :message, :details)
-            """,
-            {
-                "ts": datetime.now(timezone.utc),
-                "level": "info",
-                "source": "ClamAV",
-                "message": message[:500],
-                "details": details[:4000],
-            },
-        )
-    except Exception:
-        # If logging fails, just continue - don't break email processing
-        pass
+    _log("info", message, details)
 
 
 def create_alert(alert_type: str, title: str, message: str, details: str = None, trigger_key: str = None):
-    """
-    Create a system alert (ClamAV-side implementation).
-
-    Args:
-        alert_type: Type of alert ('error', 'warning', 'info', 'success') - can be overridden by trigger_key
-        title: Alert title
-        message: Alert message
-        details: Optional detailed information
-        trigger_key: Optional trigger key to check if alert should be created and get severity from
-    """    # If trigger_key is provided, resolve the configured alert_type and enabled
-    # flag through a short TTL cache: this runs once per scan error, and the row
-    # cannot change mid-run. Unknown keys and failed lookups fall back to the
-    # alert_type passed explicitly.
-    actual_alert_type = alert_type
-    if trigger_key:
-        trigger = get_alert_trigger(trigger_key, query=query)
-        if trigger is not None:
-            enabled, configured_type = trigger
-            if not enabled:
-                # Trigger is disabled, don't create alert
-                return
-            # Use the configured alert_type from the database
-            actual_alert_type = configured_type
-
-    try:
-        execute("""
-            INSERT INTO alerts (alert_type, title, message, details)
-            VALUES (:alert_type, :title, :message, :details)
-        """, {
-            "alert_type": actual_alert_type,
-            "title": title,
-            "message": message,
-            "details": details
-        })
-    except Exception as e:
-        # If alert creation fails, just log it - don't break email processing
-        log_warning(f"Failed to create alert '{title}': {str(e)}")
+    """Create a system alert; see :func:`shared.alert_triggers.create_alert`."""
+    alert_triggers.create_alert(
+        alert_type, title, message, details, trigger_key,
+        query=query, execute=execute, on_error=log_warning,
+    )
 
 
 class ClamAVScanner:
@@ -162,17 +95,11 @@ class ClamAVScanner:
         self._load_settings()
         self._last_settings_load = time.monotonic()
 
-
     def _load_settings(self):
         """Load ClamAV settings from database."""
         previous_endpoint = (self.host, self.port)
         was_settings_error = self._settings_error
         try:
-            # Fetch every clamav_* setting. Previously this only selected four keys,
-            # so clamav_quarantine_in_db, clamav_quarantine_retention_days,
-            # clamav_max_file_size and clamav_quarantine_encrypt were read from the
-            # dict but never present, silently falling back to defaults (e.g.
-            # quarantine encryption could never be enabled from settings).
             settings = query(
                 """
                 SELECT key, value FROM settings
@@ -217,10 +144,8 @@ class ClamAVScanner:
             self._quarantine_key = None
             if self._quarantine_encrypt:
                 try:
-                    from config import get_config
                     key = get_config('CLAMAV_QUARANTINE_KEY')
                     if key:
-                        from cryptography.fernet import Fernet
                         self._quarantine_key = Fernet(key.encode())
                     else:
                         # No key provided - disable encryption with warning
@@ -256,6 +181,10 @@ class ClamAVScanner:
         """Whether an email must be scanned before it may be archived."""
         self.refresh_settings()
         return self._enabled or self._settings_error
+
+    def exceeds_scan_limit(self, email_bytes: bytes) -> bool:
+        """Whether an email is over the configured scan size and is never scanned."""
+        return len(email_bytes) > self.MAX_SCAN_SIZE
 
     def _get_clamav_status(self) -> str:
         """Get the last known ClamAV availability status from the database."""
@@ -396,20 +325,17 @@ class ClamAVScanner:
         if not self._enabled:
             return False, None, None, False
 
-        # Check email size - skip scanning very large emails
-        email_size = len(email_bytes)
-        if email_size > self.MAX_SCAN_SIZE:
+        if self.exceeds_scan_limit(email_bytes):
             log_warning(
-                f"Email too large to scan ({email_size} bytes, max {self.MAX_SCAN_SIZE})",
+                f"Email too large to scan ({len(email_bytes)} bytes, max {self.MAX_SCAN_SIZE})",
                 "Skipping virus scan for oversized email"
             )
             return False, None, None, False
 
         scanner = self._connect()
         if not scanner:
-            # If we can't connect, log warning and allow email through.
-            # The alert was already fired by _connect() on the first failure.
-            log_warning("ClamAV scanner not available, skipping virus scan")
+            # _connect() raises the alert once the outage is sustained.
+            log_warning("ClamAV scanner not available; the email was not scanned")
             return False, None, None, False
 
         scan_timestamp = datetime.now(timezone.utc)
@@ -446,5 +372,4 @@ class ClamAVScanner:
             )
             # Reset cached scanner on error to force reconnection next time
             self._scanner = None
-            # On error, allow email through but log the issue
             return False, None, None, False

@@ -13,14 +13,9 @@ from ..utils.permissions import (
     PERMISSIONS,
     check_privileged_grant,
 )
+from ..utils.web import flash
 
 router = APIRouter()
-
-
-def flash(request: Request, message, category: str = "info"):
-    request.session["flash"] = (
-        message if isinstance(message, dict) else {"message": message, "type": category}
-    )
 
 
 # ---------------------------------------------------------

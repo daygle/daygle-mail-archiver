@@ -1,9 +1,7 @@
 """Shared database access for the API and worker processes.
 
-The API and worker historically each carried a private copy of this module.
-This is the canonical implementation: it only depends on SQLAlchemy and takes
-its DSN from the caller, so each process can resolve configuration (environment
-variables, the .conf file, .env-dev) exactly as it did before.
+It only depends on SQLAlchemy and takes its DSN from the caller, so each process
+resolves its own configuration.
 
 A single :class:`Database` instance is created per process and exposed through
 the thin per-application wrappers (``api/src/utils/db.py`` and
@@ -23,10 +21,9 @@ class MaterializedResult:
     it after DML statements. All rows are read before the connection closes.
     """
 
-    def __init__(self, rows, rowcount=None, returns_rows=False):
+    def __init__(self, rows, rowcount=None):
         self._rows = rows
         self.rowcount = rowcount
-        self._returns_rows = returns_rows
 
     def mappings(self):
         return self
@@ -75,40 +72,23 @@ class Database:
         with self.engine.begin() as conn:
             yield conn
 
-    def query(self, sql: str, params=None):
-        """Execute a query and fully materialize results before closing the connection.
+    def _run(self, sql: str, params, *, as_mappings: bool) -> MaterializedResult:
+        """Execute one statement and read every row before the connection closes.
 
-        If the statement returns rows (including ``RETURNING`` clauses),
-        materialize them as mappings. Otherwise return an empty materialized
-        result. ``rowcount`` is preserved for callers that inspect it; for
-        statements that return rows it is derived from the fetched row count.
+        ``rowcount`` is the number of fetched rows for statements that return
+        rows (including ``RETURNING``), and the driver's value otherwise.
         """
         with self.engine.begin() as conn:
             result = conn.execute(text(sql), params or {})
-            returns_rows = bool(getattr(result, "returns_rows", False))
-            if returns_rows:
-                rows = result.mappings().all()
-                rowcount = len(rows)
-            else:
-                rows = []
-                rowcount = result.rowcount
+            if not result.returns_rows:
+                return MaterializedResult([], rowcount=result.rowcount)
+            rows = (result.mappings() if as_mappings else result).fetchall()
+            return MaterializedResult(rows, rowcount=len(rows))
 
-        return MaterializedResult(rows, rowcount=rowcount, returns_rows=returns_rows)
+    def query(self, sql: str, params=None) -> MaterializedResult:
+        """Execute a statement; any returned rows are mappings (``row["name"]``)."""
+        return self._run(sql, params, as_mappings=True)
 
-    def execute(self, sql: str, params=None):
-        """Execute a SQL statement and materialize any returned rows.
-
-        ``RETURNING`` results are read inside the transaction so callers can
-        use ``.fetchone()`` / ``.fetchall()`` after the connection is closed.
-        """
-        with self.engine.begin() as conn:
-            result = conn.execute(text(sql), params or {})
-            returns_rows = bool(getattr(result, "returns_rows", False))
-            if returns_rows:
-                rows = result.fetchall()
-                rowcount = len(rows)
-            else:
-                rows = []
-                rowcount = result.rowcount
-
-        return MaterializedResult(rows, rowcount=rowcount, returns_rows=returns_rows)
+    def execute(self, sql: str, params=None) -> MaterializedResult:
+        """Execute a statement; any returned rows are tuples (``row[0]``)."""
+        return self._run(sql, params, as_mappings=False)

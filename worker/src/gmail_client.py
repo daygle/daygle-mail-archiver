@@ -14,7 +14,9 @@ class GmailClient:
             "Authorization": f"Bearer {access_token}",
             "Accept": "application/json"
         }
-    
+        # Mailbox position to resume from, captured by fetch_new_emails.
+        self._sync_token: Optional[str] = None
+
     def list_messages(self, page_token: Optional[str] = None, max_results: int = 100) -> Dict:
         """List messages from inbox"""
         params = {
@@ -50,20 +52,21 @@ class GmailClient:
         
         # Gmail returns base64url encoded raw message
         if "raw" in email_data:
-            # Decode base64url to bytes
             raw_data = email_data["raw"]
-            # Add padding if needed
-            padding = 4 - len(raw_data) % 4
-            if padding != 4:
-                raw_data += "=" * padding
-            # Replace URL-safe characters
-            raw_data = raw_data.replace("-", "+").replace("_", "/")
-            return base64.b64decode(raw_data)
-        
+            return base64.urlsafe_b64decode(raw_data + "=" * (-len(raw_data) % 4))
+
         return b""
     
     def get_sync_token(self) -> Optional[str]:
-        """Get current history ID for delta sync"""
+        """Get the history ID the next incremental sync should start from.
+
+        This is the position captured *before* messages were listed. Reading the
+        mailbox position after processing would skip mail that arrived meanwhile.
+        """
+        return self._sync_token
+
+    def _get_current_history_id(self) -> Optional[str]:
+        """Get the mailbox's current history ID, or None when it is unavailable."""
         try:
             response = requests.get(
                 f"{self.base_url}/profile",
@@ -71,11 +74,12 @@ class GmailClient:
                 timeout=30
             )
             response.raise_for_status()
-            profile = response.json()
-            return profile.get("historyId")
+            return response.json().get("historyId")
         except Exception:
+            # Without a token the next run repeats the full sync, which is
+            # slower but cannot miss anything.
             return None
-    
+
     def list_history(self, start_history_id: str) -> List[Dict]:
         """Get message history changes since start_history_id (paginated).
 
@@ -85,7 +89,7 @@ class GmailClient:
         history = []
         page_token = None
         while True:
-            params = {"startHistoryId": start_history_id}
+            params = {"startHistoryId": start_history_id, "historyTypes": "messageAdded"}
             if page_token:
                 params["pageToken"] = page_token
             response = requests.get(
@@ -97,6 +101,10 @@ class GmailClient:
             response.raise_for_status()
             data = response.json()
             history.extend(data.get("history", []))
+            if page_token is None:
+                # The first page reports the mailbox position at the time of the
+                # request; anything newer is picked up by the next sync.
+                self._sync_token = data.get("historyId") or start_history_id
             page_token = data.get("nextPageToken")
             if not page_token:
                 break
@@ -107,31 +115,33 @@ class GmailClient:
         Fetch new email IDs since last sync.
         Returns list of email IDs to process.
         """
-        email_ids = []
-        
         if last_sync_token:
             # Use history API for incremental sync
-            stale = False
             try:
                 history = self.list_history(last_sync_token)
             except requests.exceptions.HTTPError as e:
                 # A stale/expired history id (404) means the incremental sync
                 # cannot continue; fall back to a full sync so mail keeps flowing.
-                if e.response is not None and e.response.status_code in (404, 410):
-                    stale = True
-                else:
+                if e.response is None or e.response.status_code not in (404, 410):
                     raise
-            if not stale:
-                for h in history:
-                    if "messagesAdded" in h:
-                        for msg in h["messagesAdded"]:
-                            email_ids.append(msg["message"]["id"])
-                return email_ids
-            # stale/expired history id -> fall through to a full sync below
+            else:
+                # A message can appear in several history records, and every
+                # autosave of a draft adds a short-lived one.
+                added = [
+                    record["message"]
+                    for entry in history
+                    for record in entry.get("messagesAdded", [])
+                ]
+                return list(dict.fromkeys(
+                    message["id"] for message in added
+                    if "DRAFT" not in message.get("labelIds", [])
+                ))
 
         # Full sync - get all emails. An empty inbox response has no
         # "messages" key, so always advance/stop on nextPageToken instead of
         # looping forever on the same request.
+        self._sync_token = self._get_current_history_id()
+        email_ids = []
         page_token = None
         while True:
             result = self.list_messages(page_token=page_token)

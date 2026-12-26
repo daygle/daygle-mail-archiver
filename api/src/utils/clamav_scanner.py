@@ -2,42 +2,20 @@
 Simplified ClamAV scanner for API import functionality.
 """
 import os
-import sys
 import time
-import pyclamd
-from pathlib import Path
-from typing import Optional, Tuple
 from datetime import datetime, timezone
+from typing import Optional, Tuple
+
+import pyclamd
 
 from .db import query
 from .logger import log
 
-
-# Locate the repository-root ``shared`` package and make it importable, whether
-# running from the local checkout (api/src/utils/) or a container mount (e.g.
-# /app/src/utils/ with /app/shared mounted alongside it). See utils/db.py.
-def _find_shared_root() -> Path:
-    current = Path(__file__).resolve().parent
-    while True:
-        if (current / "shared").is_dir():
-            return current
-        if current.parent == current:
-            raise ImportError("Cannot locate the shared/ package from " + str(__file__))
-        current = current.parent
-
-
-_shared_root = _find_shared_root()
-if str(_shared_root) not in sys.path:
-    sys.path.insert(0, str(_shared_root))
-
-from shared.clamav import (  # noqa: E402
-    scan_result_details,
+from shared.clamav import (
+    scan_result_details as _scan_result_details,
     MAX_SCAN_SIZE_DEFAULT,
     CLAMAV_SOCKET_TIMEOUT,
 )
-
-# Back-compat alias: some tests import the private name from this module.
-_scan_result_details = scan_result_details
 
 
 class ClamAVScanner:
@@ -132,6 +110,10 @@ class ClamAVScanner:
         self.refresh_settings()
         return self._enabled or self._settings_error
 
+    def exceeds_scan_limit(self, email_bytes: bytes) -> bool:
+        """Whether an email is over the configured scan size and is never scanned."""
+        return len(email_bytes) > self.MAX_SCAN_SIZE
+
     def _connect(self):
         """Connect to ClamAV daemon."""
         if self._scanner:
@@ -173,16 +155,13 @@ class ClamAVScanner:
         if not self._enabled:
             return False, None, None, False
 
-        # Check email size - skip scanning very large emails
-        email_size = len(email_bytes)
-        if email_size > self.MAX_SCAN_SIZE:
-            log("warning", "ClamAV", f"Email too large to scan ({email_size} bytes, max {self.MAX_SCAN_SIZE})", "")
+        if self.exceeds_scan_limit(email_bytes):
+            log("warning", "ClamAV", f"Email too large to scan ({len(email_bytes)} bytes, max {self.MAX_SCAN_SIZE})", "")
             return False, None, None, False
 
         scanner = self._connect()
         if not scanner:
-            # If we can't connect, log warning and allow email through
-            log("warning", "ClamAV", "ClamAV scanner not available, skipping virus scan", "")
+            log("warning", "ClamAV", "ClamAV scanner not available; the email was not scanned", "")
             return False, None, None, False
 
         scan_timestamp = datetime.now(timezone.utc)
@@ -200,11 +179,12 @@ class ClamAVScanner:
             if status == 'FOUND':
                 return True, virus_name or 'Unknown', scan_timestamp, True
 
-            return False, None, scan_timestamp, True
+            # Any other reply is a scan failure, not a clean result.
+            log("warning", "ClamAV", f"Unexpected reply from ClamAV: {result}", "")
+            return False, None, None, False
 
         except Exception as e:
             log("warning", "ClamAV", f"Error during virus scan: {e}", "")
             # Reset cached scanner on error to force reconnection next time
             self._scanner = None
-            # On error, allow email through but log the issue
             return False, None, None, False

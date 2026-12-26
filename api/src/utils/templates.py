@@ -3,6 +3,7 @@ Shared Jinja2 templates configuration with custom filters
 """
 from pathlib import Path
 from email.utils import getaddresses
+from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from .i18n import get_gettext
 
@@ -40,7 +41,6 @@ class TemplatesWrapper:
         # Jinja2Templates.TemplateResponse defers rendering which may cause
         # the environment globals to be used instead of our per-request
         # context in some cases.
-        from fastapi.responses import HTMLResponse
         template = self._templates.env.get_template(name)
         body = template.render(ctx)
         return HTMLResponse(content=body, status_code=status_code, media_type="text/html")

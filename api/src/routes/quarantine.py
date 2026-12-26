@@ -1,18 +1,17 @@
 import gzip
 from fastapi import APIRouter, Request, Form
 from fastapi.responses import RedirectResponse, HTMLResponse
-from imaplib import IMAP4, IMAP4_SSL
 from typing import List
 from sqlalchemy import text
 from ..utils.templates import templates
 from ..utils.table_prefs import get_hidden_columns
-from ..utils.db import query, execute, transaction
+from ..utils.db import query, transaction
+from ..utils.deletion import QUARANTINE, delete_from_db, delete_from_mail_server_and_db
 from ..utils.logger import log
 from ..utils.config import get_config
-from ..utils.crypto import decrypt_password
 from cryptography.fernet import Fernet
 from ..utils.alerts import create_alert
-from ..utils.email_parser import compute_signature, decompress
+from ..utils.email_parser import compute_signature, decompress, parse_email
 from ..utils.timezone import (
     format_datetime,
     format_email_date,
@@ -21,7 +20,7 @@ from ..utils.timezone import (
     user_date_to_utc_range_end,
 )
 from ..utils.permissions import PermissionChecker, require_permission, PERMISSIONS
-from .emails import _quote_imap_folder
+from ..utils.web import flash, require_login
 
 router = APIRouter()
 
@@ -35,8 +34,6 @@ VALID_QUARANTINE_SORT_COLUMNS = {
     "quarantined_at": "quarantined_at",
 }
 
-def require_login(request: Request):
-    return "user_id" in request.session
 
 def _get_quarantine_fernet():
     key = get_config('CLAMAV_QUARANTINE_KEY')
@@ -259,148 +256,29 @@ def _restore_quarantine_item(item) -> tuple:
         return False, f"Failed to restore quarantined email {qid}: {str(e)}"
 
 
-def _delete_quarantined_from_mail_server_and_db(ids: List[int]) -> tuple[int, list[str]]:
-    """
-    Delete quarantined emails from mail server (IMAP/Gmail/O365) and then from DB.
-    Returns (deleted_count, errors).
-    """
-    errors: list[str] = []
-    deleted = 0
-    server_deleted = 0
-    db_only_deleted = 0
+def _deny_without_permission(request: Request, permission: str, action: str):
+    """Return a redirect when the user may not perform ``action``, else None."""
+    if not require_login(request):
+        return RedirectResponse('/login', status_code=303)
+    try:
+        if PermissionChecker(request).has_permission(permission):
+            return None
+        log('warning', 'Quarantine', f"Unauthorized {action} attempt by user_id={request.session.get('user_id')}")
+    except Exception as e:
+        log('error', 'Quarantine', f"Failed to verify permissions: {e}")
+    return RedirectResponse('/dashboard', status_code=303)
 
-    for qid in ids:
-        email_row = query(
-            """
-            SELECT id, original_source, original_folder, original_uid
-            FROM quarantined_emails
-            WHERE id = :id
-            """,
-            {"id": qid},
-        ).mappings().first()
 
-        if not email_row:
-            errors.append(f"Quarantined email {qid} not found")
-            continue
+def _back_to_list(request: Request, message: str, category: str) -> RedirectResponse:
+    flash(request, message, category)
+    return RedirectResponse('/quarantine', status_code=303)
 
-        account = query(
-            """
-            SELECT name, host, port, username, password_encrypted,
-                   use_ssl, require_starttls, account_type
-            FROM fetch_accounts
-            WHERE name = :name
-            """,
-            {"name": email_row["original_source"]},
-        ).mappings().first()
 
-        if not account:
-            # The fetch account no longer exists, so the mail server copy cannot
-            # be addressed; remove the database record rather than leaving the
-            # quarantine item stuck.
-            query("DELETE FROM quarantined_emails WHERE id = :id", {"id": qid})
-            deleted += 1
-            db_only_deleted += 1
-            errors.append(
-                f"Quarantined email {qid}: fetch account '{email_row['original_source']}' "
-                f"no longer exists; deleted from database only"
-            )
-            continue
-
-        account_type = account.get("account_type", "imap")
-        original_uid = email_row.get("original_uid")
-
-        # Gmail/O365 accounts are API-based (no IMAP mailbox to delete from),
-        # items without a recorded original UID cannot be addressed on the
-        # server, and negative UIDs mark imported emails with no server copy.
-        # Fall back to removing the database record only rather than failing.
-        if account_type != "imap" or original_uid is None or original_uid <= 0:
-            query("DELETE FROM quarantined_emails WHERE id = :id", {"id": qid})
-            deleted += 1
-            db_only_deleted += 1
-            if account_type != "imap":
-                errors.append(
-                    f"Quarantined email {qid}: mail server deletion not supported for "
-                    f"{account_type} accounts; deleted from database only"
-                )
-            elif original_uid is None:
-                errors.append(
-                    f"Quarantined email {qid}: no original UID recorded; deleted from database only"
-                )
-            else:
-                errors.append(
-                    f"Quarantined email {qid}: no mail server copy (imported email); "
-                    f"deleted from database only"
-                )
-            continue
-
-        conn = None
-        try:
-            # Connect to IMAP using same style as /fetch_accounts/test
-            if account["use_ssl"]:
-                conn = IMAP4_SSL(account["host"], account["port"])
-            else:
-                conn = IMAP4(account["host"], account["port"])
-                if account["require_starttls"]:
-                    conn.starttls()
-
-            password = decrypt_password(account["password_encrypted"])
-            conn.login(account["username"], password)
-
-            # Select the folder and delete by UID (quote the folder name so
-            # mailboxes containing spaces, e.g. "Sent Items", are accepted)
-            folder = email_row["original_folder"]
-            conn.select(_quote_imap_folder(folder))
-
-            uid_str = str(email_row["original_uid"])
-            typ, _ = conn.uid("STORE", uid_str, "+FLAGS", r"(\Deleted)")
-            if typ != "OK":
-                raise RuntimeError(f"Failed to flag quarantined email {qid} for deletion on mail server")
-
-            typ, _ = conn.expunge()
-            if typ != "OK":
-                raise RuntimeError(f"Failed to expunge quarantined email {qid} on mail server")
-
-            # Only delete from DB if IMAP delete succeeded
-            query(
-                "DELETE FROM quarantined_emails WHERE id = :id",
-                {"id": qid},
-            )
-            deleted += 1
-            server_deleted += 1
-
-        except Exception as e:
-            errors.append(f"Quarantined email {qid}: {str(e)}")
-        finally:
-            # Ensure connection is closed even if errors occur
-            if conn:
-                try:
-                    conn.logout()
-                except Exception:
-                    pass
-
-    # Track deletion statistics (server deletions and DB-only fallbacks separately)
-    if server_deleted > 0:
-        execute(
-            """
-            INSERT INTO deletion_stats (deletion_date, deletion_type, count, deleted_from_mail_server)
-            VALUES (CURRENT_DATE, 'quarantine', :count, TRUE)
-            ON CONFLICT (deletion_date, deletion_type, deleted_from_mail_server)
-            DO UPDATE SET count = deletion_stats.count + EXCLUDED.count
-            """,
-            {"count": server_deleted},
-        )
-    if db_only_deleted > 0:
-        execute(
-            """
-            INSERT INTO deletion_stats (deletion_date, deletion_type, count, deleted_from_mail_server)
-            VALUES (CURRENT_DATE, 'quarantine', :count, FALSE)
-            ON CONFLICT (deletion_date, deletion_type, deleted_from_mail_server)
-            DO UPDATE SET count = deletion_stats.count + EXCLUDED.count
-            """,
-            {"count": db_only_deleted},
-        )
-
-    return deleted, errors
+def _alert_restored(title: str, message: str, details: str) -> None:
+    try:
+        create_alert('warning', title, message, details, trigger_key='quarantine_restored')
+    except Exception as e:
+        log('error', 'Quarantine', f"Failed to create restore alert: {str(e)}")
 
 
 @router.get('/quarantine', response_class=HTMLResponse)
@@ -423,7 +301,6 @@ def list_quarantine(
 ):
     # Require login first
     if not request.session.get('user_id'):
-        request.session['flash'] = 'Please login to access Quarantine'
         return RedirectResponse('/login', status_code=303)
 
     # Get user_id for timezone formatting
@@ -690,20 +567,9 @@ def list_quarantine(
 
 @router.get('/quarantine/{qid}', response_class=HTMLResponse)
 def view_quarantine(request: Request, qid: int):
-    # Require login
-    if not request.session.get('user_id'):
-        return RedirectResponse('/login', status_code=303)
-
-    # RBAC: require permission to view quarantine
-    try:
-        checker = PermissionChecker(request)
-        if not checker.has_permission("view_quarantine"):
-            log('warning', 'Quarantine',
-                f"Unauthorized view attempt to /quarantine/{qid} by user_id={request.session.get('user_id')}")
-            return RedirectResponse('/dashboard', status_code=303)
-    except Exception as e:
-        log('error', 'Quarantine', f"Failed to verify permissions: {e}")
-        return RedirectResponse('/dashboard', status_code=303)
+    denied = _deny_without_permission(request, "view_quarantine", f"view of quarantined email {qid}")
+    if denied:
+        return denied
 
     # Fetch quarantined item
     item = query('SELECT * FROM quarantined_emails WHERE id = :id', {'id': qid}).mappings().first()
@@ -780,7 +646,6 @@ def view_quarantine(request: Request, qid: int):
 
                 # Parse email
                 try:
-                    from ..utils.email_parser import parse_email
                     parsed = parse_email(data)
                     headers = parsed.get('headers', {})
                     body = parsed.get('body', {})
@@ -823,147 +688,77 @@ def view_quarantine(request: Request, qid: int):
         'quarantine-view.html',
         {'request': request, 'item': item, 'preview': preview, 'headers': headers, 'body': body, 'flash': msg}
     )
+
+
 @router.post('/quarantine/{qid}/restore')
 def restore_quarantine(request: Request, qid: int):
-    # Require login
-    if not request.session.get('user_id'):
-        return RedirectResponse('/login', status_code=303)
+    denied = _deny_without_permission(request, "restore_quarantine", f"restore of quarantined email {qid}")
+    if denied:
+        return denied
 
-    # RBAC: require permission to restore quarantine
-    try:
-        checker = PermissionChecker(request)
-        if not checker.has_permission("restore_quarantine"):
-            log('warning', 'Quarantine',
-                f"Unauthorized restore attempt to /quarantine/{qid}/restore by user_id={request.session.get('user_id')}")
-            return RedirectResponse('/dashboard', status_code=303)
-    except Exception as e:
-        log('error', 'Quarantine', f"Failed to verify permissions: {e}")
-        return RedirectResponse('/dashboard', status_code=303)
-
-    # Fetch quarantined item
     item = query('SELECT * FROM quarantined_emails WHERE id = :id', {'id': qid}).mappings().first()
     if not item:
-        request.session['flash'] = f"Quarantined email #{qid} not found."
-        return RedirectResponse('/quarantine', status_code=303)
+        return _back_to_list(request, f"Quarantined email #{qid} not found.", "error")
 
     success, error = _restore_quarantine_item(item)
     if not success:
         # Quarantine record is intentionally left in place on failure
         log('error', 'Quarantine', error)
-        request.session['flash'] = error
-        return RedirectResponse('/quarantine', status_code=303)
+        return _back_to_list(request, error, "error")
 
     username = request.session.get("username", "unknown")
     log('info', 'Quarantine', f"User '{username}' restored quarantined email {qid}")
+    _alert_restored(
+        'Quarantined Email Restored',
+        f'User {username} restored a quarantined email',
+        f'Quarantine ID: {qid}, Original email from {item.get("original_source")}',
+    )
+    return _back_to_list(request, f"Quarantined email {qid} restored.", "success")
 
-    # Create alert
-    try:
-        create_alert(
-            'warning',
-            'Quarantined Email Restored',
-            f'User {username} restored a quarantined email',
-            f'Quarantine ID: {qid}, Original email from {item.get("original_source")}',
-            trigger_key='quarantine_restored',
-        )
-    except Exception as e:
-        log('error', 'Quarantine', f"Failed to create restore alert: {str(e)}")
-
-    request.session['flash'] = f"Quarantined email {qid} restored."
-    return RedirectResponse('/quarantine', status_code=303)
 
 @router.post('/quarantine/{qid}/delete')
 def delete_quarantine(request: Request, qid: int, mode: str = Form("db")):
     """
     Delete quarantined email, optionally also from mail server.
     """
-    # Require login
-    if not request.session.get('user_id'):
-        return RedirectResponse('/login', status_code=303)
-
-    # RBAC: require permission to delete quarantine
-    try:
-        checker = PermissionChecker(request)
-        if not checker.has_permission("delete_quarantine"):
-            log('warning', 'Quarantine',
-                f"Unauthorized delete attempt to /quarantine/{qid}/delete "
-                f"by user_id={request.session.get('user_id')}")
-            return RedirectResponse('/dashboard', status_code=303)
-    except Exception as e:
-        log('error', 'Quarantine', f"Failed to verify permissions: {e}")
-        return RedirectResponse('/dashboard', status_code=303)
-
-    # Check if quarantined email exists
-    item = query(
-        'SELECT id FROM quarantined_emails WHERE id = :id',
-        {'id': qid}
-    ).mappings().first()
-
-    if not item:
-        request.session['flash'] = f"Quarantined email #{qid} not found."
-        return RedirectResponse('/quarantine', status_code=303)
+    denied = _deny_without_permission(request, "delete_quarantine", f"delete of quarantined email {qid}")
+    if denied:
+        return denied
 
     username = request.session.get("username", "unknown")
 
-    # Delete only from DB
     if mode == "db":
-        execute('DELETE FROM quarantined_emails WHERE id = :id', {'id': qid})
-        execute(
-            """
-            INSERT INTO deletion_stats (deletion_date, deletion_type, count, deleted_from_mail_server)
-            VALUES (CURRENT_DATE, 'quarantine', 1, FALSE)
-            ON CONFLICT (deletion_date, deletion_type, deleted_from_mail_server)
-            DO UPDATE SET count = deletion_stats.count + EXCLUDED.count
-            """
-        )
-        log("warning", "Quarantine",
-            f"User '{username}' deleted quarantined email {qid} from database")
-        request.session['flash'] = "Quarantined email deleted from database."
-        return RedirectResponse('/quarantine', status_code=303)
+        if not delete_from_db(QUARANTINE, [qid]):
+            return _back_to_list(request, f"Quarantined email #{qid} not found.", "error")
+        log("warning", "Quarantine", f"User '{username}' deleted quarantined email {qid} from database")
+        return _back_to_list(request, "Quarantined email deleted from database.", "success")
 
-    # Delete from IMAP + DB
-    elif mode == "imap":
-        deleted, errors = _delete_quarantined_from_mail_server_and_db([qid])
-
-        if errors:
-            error_text = " | ".join(errors)
-            log("warning", "Quarantine",
-                f"User '{username}' deleted quarantined email {qid} from IMAP and DB with errors: {error_text}")
-            if deleted > 0:
-                request.session['flash'] = (
-                    f"Quarantined email deleted from the database. "
-                    f"Mail server deletion had issues: {error_text}"
-                )
-            else:
-                request.session['flash'] = f"Quarantined email could not be deleted: {error_text}"
-        else:
+    if mode == "imap":
+        deleted, errors = delete_from_mail_server_and_db(QUARANTINE, [qid])
+        if not errors:
             log("warning", "Quarantine",
                 f"User '{username}' deleted quarantined email {qid} from IMAP and database")
-            request.session['flash'] = "Quarantined email deleted from mail server and database."
+            return _back_to_list(request, "Quarantined email deleted from mail server and database.", "success")
 
-        return RedirectResponse('/quarantine', status_code=303)
+        error_text = " | ".join(errors)
+        log("warning", "Quarantine",
+            f"User '{username}' deleted quarantined email {qid} from IMAP and DB with errors: {error_text}")
+        if deleted:
+            return _back_to_list(
+                request,
+                f"Quarantined email deleted from the database. Mail server deletion had issues: {error_text}",
+                "warning",
+            )
+        return _back_to_list(request, f"Quarantined email could not be deleted: {error_text}", "error")
 
-    request.session['flash'] = "Invalid delete mode selected."
-    return RedirectResponse('/quarantine', status_code=303)
+    return _back_to_list(request, "Invalid delete mode selected.", "error")
+
 
 @router.post("/quarantine/restore")
 def perform_bulk_restore(request: Request, ids: List[int] = Form(...)):
-    # Require login
-    if not request.session.get('user_id'):
-        return RedirectResponse('/login', status_code=303)
-
-    # RBAC: require permission to restore quarantine
-    try:
-        checker = PermissionChecker(request)
-        if not checker.has_permission("restore_quarantine"):
-            log('warning', 'Quarantine',
-                f"Unauthorized bulk restore attempt by user_id={request.session.get('user_id')}")
-            return RedirectResponse('/dashboard', status_code=303)
-    except Exception as e:
-        log('error', 'Quarantine', f"Failed to verify permissions: {e}")
-        return RedirectResponse('/dashboard', status_code=303)
-
-    if not isinstance(ids, list):
-        ids = [ids]
+    denied = _deny_without_permission(request, "restore_quarantine", "bulk restore")
+    if denied:
+        return denied
 
     restored = 0
     errors = []
@@ -985,32 +780,25 @@ def perform_bulk_restore(request: Request, ids: List[int] = Form(...)):
         except Exception as e:
             errors.append(f"Failed to restore quarantined email {qid}: {e}")
 
-    if restored > 0:
-        log('info', 'Quarantine',
-            f"User '{username}' restored {restored} quarantined email(s) (IDs: {ids})")
-
-        try:
-            create_alert(
-                'warning',
-                'Quarantined Emails Restored',
-                f'User {username} restored {restored} quarantined email(s)',
-                f'Quarantine IDs: {ids}',
-                trigger_key='quarantine_restored',
-            )
-        except Exception as e:
-            log('error', 'Quarantine', f"Failed to create restore alert: {str(e)}")
-
-        flash_msg = f"Restored {restored} quarantined email(s)."
+    error_text = " | ".join(errors)
+    if not restored:
+        message = "No emails were restored."
         if errors:
-            flash_msg += " Some errors occurred: " + " | ".join(errors)
-        request.session['flash'] = flash_msg
-    else:
-        flash_msg = "No emails were restored."
-        if errors:
-            flash_msg += " Errors: " + " | ".join(errors)
-        request.session['flash'] = flash_msg
+            message += f" Errors: {error_text}"
+        return _back_to_list(request, message, "error" if errors else "info")
 
-    return RedirectResponse("/quarantine", status_code=303)
+    log('info', 'Quarantine',
+        f"User '{username}' restored {restored} quarantined email(s) (IDs: {ids})", error_text)
+    _alert_restored(
+        'Quarantined Emails Restored',
+        f'User {username} restored {restored} quarantined email(s)',
+        f'Quarantine IDs: {ids}',
+    )
+    message = f"Restored {restored} quarantined email(s)."
+    if errors:
+        message += f" Some errors occurred: {error_text}"
+    return _back_to_list(request, message, "warning" if errors else "success")
+
 
 @router.post("/quarantine/delete")
 def perform_bulk_delete(
@@ -1021,75 +809,39 @@ def perform_bulk_delete(
     """
     Bulk delete selected quarantined emails.
     """
-    # Require login
-    if not require_login(request):
-        return RedirectResponse("/login", status_code=303)
-
-    # RBAC: require permission to delete quarantine
-    try:
-        checker = PermissionChecker(request)
-        if not checker.has_permission("delete_quarantine"):
-            log('warning', 'Quarantine',
-                f"Unauthorized bulk delete attempt by user_id={request.session.get('user_id')}")
-            return RedirectResponse('/dashboard', status_code=303)
-    except Exception as e:
-        log('error', 'Quarantine', f"Failed to verify permissions: {e}")
-        return RedirectResponse('/dashboard', status_code=303)
+    denied = _deny_without_permission(request, "delete_quarantine", "bulk delete")
+    if denied:
+        return denied
 
     if not ids:
-        request.session['flash'] = "No quarantined emails selected."
-        return RedirectResponse("/quarantine", status_code=303)
-    if not isinstance(ids, list):
-        ids = [ids]
+        return _back_to_list(request, "No quarantined emails selected.", "info")
+
+    username = request.session.get("username", "unknown")
 
     if mode == "db":
-        deleted = 0
-        for qid in ids:
-            try:
-                execute('DELETE FROM quarantined_emails WHERE id = :id', {'id': qid})
-                deleted += 1
-            except Exception:
-                continue
-
-        if deleted > 0:
-            execute(
-                """
-                INSERT INTO deletion_stats (deletion_date, deletion_type, count, deleted_from_mail_server)
-                VALUES (CURRENT_DATE, 'quarantine', :count, FALSE)
-                ON CONFLICT (deletion_date, deletion_type, deleted_from_mail_server)
-                DO UPDATE SET count = deletion_stats.count + EXCLUDED.count
-                """,
-                {"count": deleted},
-            )
-
-        username = request.session.get("username", "unknown")
+        deleted = delete_from_db(QUARANTINE, ids)
         log("warning", "Quarantine",
             f"User '{username}' bulk deleted {deleted} quarantined email(s) from database (IDs: {ids})")
-        request.session['flash'] = f"Deleted {deleted} quarantined email(s) from the database."
-        return RedirectResponse("/quarantine", status_code=303)
+        return _back_to_list(request, f"Deleted {deleted} quarantined email(s) from the database.", "success")
 
-    elif mode == "imap":
-        deleted, errors = _delete_quarantined_from_mail_server_and_db(ids)
-
-        username = request.session.get("username", "unknown")
-        if errors:
-            error_text = " | ".join(errors)
-            log("warning", "Quarantine",
-                f"User '{username}' bulk deleted {deleted} quarantined email(s) from IMAP and DB with errors (IDs: {ids})",
-                error_text)
-            request.session['flash'] = (
-                f"Deleted {deleted} quarantined email(s) from the database. "
-                f"Mail server deletion had issues: {error_text}"
-            )
-        else:
+    if mode == "imap":
+        deleted, errors = delete_from_mail_server_and_db(QUARANTINE, ids)
+        if not errors:
             log("warning", "Quarantine",
                 f"User '{username}' bulk deleted {deleted} quarantined email(s) from IMAP and database (IDs: {ids})")
-            request.session['flash'] = (
-                f"Deleted {deleted} quarantined email(s) from database and mail server."
+            return _back_to_list(
+                request, f"Deleted {deleted} quarantined email(s) from database and mail server.", "success"
             )
 
-        return RedirectResponse("/quarantine", status_code=303)
+        error_text = " | ".join(errors)
+        log("warning", "Quarantine",
+            f"User '{username}' bulk deleted {deleted} quarantined email(s) from IMAP and DB with errors (IDs: {ids})",
+            error_text)
+        return _back_to_list(
+            request,
+            f"Deleted {deleted} quarantined email(s) from the database. "
+            f"Mail server deletion had issues: {error_text}",
+            "warning" if deleted else "error",
+        )
 
-    else:
-        request.session['flash'] = "Invalid delete mode selected."
-        return RedirectResponse("/quarantine", status_code=303)
+    return _back_to_list(request, "Invalid delete mode selected.", "error")

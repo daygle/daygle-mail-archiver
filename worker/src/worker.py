@@ -3,39 +3,26 @@ import time
 import gzip
 import email
 import hashlib
+import imaplib
+import ssl
 from datetime import datetime, timezone, timedelta
 from collections import defaultdict
 
+import requests
 from sqlalchemy.exc import IntegrityError
-from pathlib import Path
 
 from db import query, execute
-from security import decrypt_password, decrypt_oauth_secret
+from security import decrypt_password, decrypt_oauth_secret, encrypt_password
 from imap_client import ImapConnection
 from gmail_client import GmailClient
 from o365_client import O365Client
 from clamav_scanner import ClamAVScanner
-from utils.email_parser import decode_header, compute_signature
 
-# Locate the repository-root ``shared`` package and make it importable, whether
-# running from the local checkout (worker/src/) or a container mount (worker
-# sources are copied to /app with /app/shared mounted alongside). See db.py.
-def _find_shared_root() -> Path:
-    current = Path(__file__).resolve().parent
-    while True:
-        if (current / "shared").is_dir():
-            return current
-        if current.parent == current:
-            raise ImportError("Cannot locate the shared/ package from " + str(__file__))
-        current = current.parent
-
-
-_shared_root = _find_shared_root()
-if str(_shared_root) not in sys.path:
-    sys.path.insert(0, str(_shared_root))
-
-from shared.alert_triggers import get_alert_trigger  # noqa: E402
-from shared.email_dates import parse_email_date  # noqa: E402
+from shared import alert_triggers
+from shared.email_dates import parse_email_date
+from shared.email_headers import decode_header
+from shared.imap import delete_messages, quote_mailbox as _quote_imap_folder
+from shared.signature import compute_signature
 
 POLL_INTERVAL_FALLBACK = 300  # seconds
 
@@ -132,13 +119,6 @@ def resolve_provider_uid(source: str, folder: str, provider_id: str) -> int:
             continue  # taken by another message; keep scanning
 
     raise RuntimeError(f"Could not allocate a synthetic UID for provider message {provider_id}")
-
-
-def _quote_imap_folder(folder: str) -> str:
-    """Quote an IMAP mailbox name when it needs escaping for the protocol."""
-    if any(ch in folder for ch in (' ', '"', "\\", "\t")):
-        return '"' + folder.replace("\\", "\\\\").replace('"', r"\"") + '"'
-    return folder
 
 
 def _ensure_worker_schema():
@@ -263,44 +243,13 @@ def log_error(source: str, message: str, details: str = "", level: str = "error"
 
 
 def create_alert(alert_type: str, title: str, message: str, details: str = None, trigger_key: str = None):
-    """
-    Create a system alert (worker-side implementation).
-    
-    Args:
-        alert_type: Type of alert ('error', 'warning', 'info', 'success') - can be overridden by trigger_key
-        title: Alert title
-        message: Alert message
-        details: Optional detailed information
-        trigger_key: Optional trigger key to check if alert should be created and get severity from
-    """
-    # If trigger_key is provided, resolve the configured alert_type and enabled
-    # flag through a short TTL cache: this runs once per infected email, and the
-    # row cannot change mid-run. Unknown keys and failed lookups fall back to
-    # the alert_type passed explicitly.
-    actual_alert_type = alert_type
-    if trigger_key:
-        trigger = get_alert_trigger(trigger_key, query=query)
-        if trigger is not None:
-            enabled, configured_type = trigger
-            if not enabled:
-                # Trigger is disabled, don't create alert
-                return
-            # Use the configured alert_type from the database
-            actual_alert_type = configured_type
+    """Create a system alert; see :func:`shared.alert_triggers.create_alert`."""
+    alert_triggers.create_alert(
+        alert_type, title, message, details, trigger_key,
+        query=query, execute=execute,
+        on_error=lambda error: log_error("Alert", error, level="warning"),
+    )
 
-    try:
-        execute("""
-            INSERT INTO alerts (alert_type, title, message, details)
-            VALUES (:alert_type, :title, :message, :details)
-        """, {
-            "alert_type": actual_alert_type,
-            "title": title,
-            "message": message,
-            "details": details
-        })
-    except Exception as e:
-        # If alert creation fails, just log it - don't break email processing
-        log_error("Alert", f"Failed to create alert '{title}': {str(e)}", level="warning")
 
 def update_heartbeat(account_id: int):
     execute(
@@ -399,21 +348,16 @@ def store_email(
         if vals:
             recipients_list.extend(decode_header(v) for v in vals)
     recipients = ", ".join(recipients_list) if recipients_list else None
-    date_header = msg.get("Date")
+    date_raw = msg.get("Date")
+    date_header = decode_header(date_raw) if date_raw is not None else None
     # Parse the RFC822 date string into a UTC datetime. Normalization keeps
     # malformed offsets PostgreSQL rejects (e.g. +1600) out of INSERT params.
     date_parsed = parse_email_date(date_header)
     message_id_raw = msg.get("Message-ID")
     message_id = decode_header(message_id_raw) if message_id_raw is not None else None
 
-    # Compress the raw email for storage. If compression ever fails, store the
-    # original bytes uncompressed instead of losing the raw email entirely.
-    try:
-        compressed_bytes = gzip.compress(email_bytes)
-        compressed_flag = True
-    except Exception:
-        compressed_bytes = None
-        compressed_flag = False
+    compressed_bytes = gzip.compress(email_bytes)
+    signature = compute_signature(email_bytes)
 
     # Default flags
     virus_scanned = False
@@ -425,10 +369,12 @@ def store_email(
     scanner = get_clamav_scanner()
     if scanner.requires_scan():
         virus_detected, virus_name, scan_timestamp, virus_scanned = scanner.scan(email_bytes)
-        if not virus_scanned:
+        if not virus_scanned and not scanner.exceeds_scan_limit(email_bytes):
             # Do not silently archive an email when ClamAV is enabled but the
             # scan could not complete. Raising preserves the provider cursor so
-            # the message is retried after ClamAV recovers.
+            # the message is retried after ClamAV recovers. Messages over the
+            # configured scan size can never be scanned, so they are archived
+            # and stay marked as unscanned.
             raise RuntimeError("ClamAV scan did not complete; email was not archived")
 
         if virus_detected:
@@ -468,23 +414,17 @@ Action Taken: {action}"""
             if action == 'quarantine' and scanner._quarantine_in_db:
                 # Store the (optionally encrypted) bytes in quarantined_emails
                 try:
-                    raw_to_store = compressed_bytes if compressed_flag else email_bytes
-                    if scanner._quarantine_encrypt and scanner._quarantine_key and raw_to_store:
+                    raw_to_store = compressed_bytes
+                    if scanner._quarantine_encrypt and scanner._quarantine_key:
                         try:
                             raw_to_store = scanner._quarantine_key.encrypt(raw_to_store)
                         except Exception as e:
                             log_error(source, f"Failed to encrypt quarantined data: {e}")
                             # fall through to store unencrypted if encryption fails
-                    expires_at = None
                     try:
                         expires_at = datetime.now(timezone.utc) + timedelta(days=int(scanner._quarantine_retention_days))
-                    except Exception:
+                    except (TypeError, ValueError, OverflowError):
                         expires_at = None
-
-                    try:
-                        sig = compute_signature(email_bytes)
-                    except Exception:
-                        sig = None
 
                     execute(
                         """
@@ -504,8 +444,8 @@ Action Taken: {action}"""
                             "date_parsed": date_parsed,
                             "message_id": message_id,
                             "raw_email": raw_to_store,
-                            "signature": sig,
-                            "compressed": compressed_flag,
+                            "signature": signature,
+                            "compressed": True,
                             "virus_name": virus_name,
                             "scan_timestamp": scan_timestamp,
                             "reason": 'quarantined by ClamAV',
@@ -514,8 +454,6 @@ Action Taken: {action}"""
                         },
                     )
                     quarantined = True
-                    # Avoid saving raw email in main table for quarantined messages
-                    compressed_bytes = None
                 except Exception as e:
                     log_error(source, f"Failed to quarantine email: {e}")
                     # Do not advance fetch state after a quarantine DB failure;
@@ -526,11 +464,6 @@ Action Taken: {action}"""
     # Insert into emails table (store compressed bytes unless quarantined)
     if not quarantined:
         try:
-            try:
-                sig = compute_signature(email_bytes)
-            except Exception:
-                sig = None
-
             execute(
                 """
                 INSERT INTO emails (source, folder, uid, subject, sender, recipients, date, date_parsed, message_id, raw_email, signature, compressed, virus_scanned, virus_detected, virus_name, scan_timestamp, quarantined)
@@ -591,9 +524,9 @@ Action Taken: {action}"""
                     "date": date_header,
                     "date_parsed": date_parsed,
                     "message_id": message_id,
-                    "raw_email": compressed_bytes if compressed_flag else email_bytes,
-                    "signature": sig,
-                    "compressed": compressed_flag,
+                    "raw_email": compressed_bytes,
+                    "signature": signature,
+                    "compressed": True,
                     "virus_scanned": virus_scanned,
                     "virus_detected": virus_detected,
                     "virus_name": virus_name,
@@ -635,252 +568,210 @@ def process_account(account):
         update_error(account_id, msg)
 
 
+def _is_transient_network_error(error: Exception) -> bool:
+    """Whether an IMAP failure is worth retrying straight away."""
+    # socket.gaierror and socket.timeout are OSError subclasses. A certificate
+    # that fails verification will not start verifying on the next attempt.
+    if isinstance(error, ssl.SSLCertVerificationError):
+        return False
+    if isinstance(error, (OSError, imaplib.IMAP4.abort)):
+        return True
+    message = str(error)
+    return any(
+        text in message
+        for text in ("Network is unreachable", "Temporary failure in name resolution", "timed out")
+    )
+
+
 def process_imap_account(account):
     """Process IMAP account"""
     account_id = account["id"]
-    name = account["name"]
-    source = name
-    delete_after_processing = account.get("delete_after_processing", False)
-    expunge_deleted = account.get("expunge_deleted", False)
+    source = account["name"]
 
     try:
         password = decrypt_password(account["password_encrypted"])
     except Exception as e:
-        msg = f"Failed to decrypt password for account {account_id}: {e}"
-        log_error(source, msg)
-        # Re-raise so process_account records the failure instead of marking
-        # the account as successfully synced.
-        raise RuntimeError(msg)
-    # Wrap IMAP connection and mailbox operations in a retry loop to tolerate
-    # transient network/DNS issues (e.g. during server reboot).
-    import socket
-    import imaplib
+        # Raise so process_account records the failure instead of marking the
+        # account as successfully synced.
+        raise RuntimeError(f"Failed to decrypt password for account {account_id}: {e}") from e
 
+    # Retry the whole pass to tolerate transient network/DNS issues (e.g. during
+    # a server reboot). Progress is saved per folder, so a retry resumes.
     max_attempts = 5
     backoff = 1
     for attempt in range(1, max_attempts + 1):
         try:
-            with ImapConnection(
-                host=account["host"],
-                port=account["port"],
-                username=account["username"],
-                password=password,
-                use_ssl=account["use_ssl"],
-                require_starttls=account["require_starttls"],
-            ) as conn:
-
-                status, mailboxes = conn.list()
-                if status != "OK":
-                    raise RuntimeError(f"LIST failed: {status}")
-
-                # Iterate over all mailboxes
-                for mbox in mailboxes:
-                    if mbox is None:
-                        continue
-                    parsed = _parse_list_mailbox(mbox)
-                    if not parsed:
-                        continue
-
-                    flag_tokens, folder = parsed
-                    if "\\noselect" in flag_tokens or "\\nonexistent" in flag_tokens:
-                        continue
-
-                    folder_for_imap = _quote_imap_folder(folder)
-
-                    # Select folder as readonly unless we need to delete
-                    try:
-                        status_sel, _ = conn.select(folder_for_imap, readonly=not delete_after_processing)
-                    except imaplib.IMAP4.error:
-                        continue
-                    if status_sel != "OK":
-                        continue
-
-                    last_uid = get_last_uid(account_id, folder)
-
-                    # UID search: all emails with UID greater than last_uid
-                    if last_uid > 0:
-                        criteria = f"(UID {last_uid+1}:*)"
-                    else:
-                        criteria = "ALL"
-
-                    status, data = conn.uid("SEARCH", None, criteria)
-                    if status != "OK":
-                        continue
-
-                    if not data or not data[0]:
-                        continue
-
-                    uids = [int(u) for u in data[0].split()]
-                    max_uid = last_uid
-
-                    for uid in uids:
-                        if uid <= last_uid:
-                            continue
-
-                        status, email_data = conn.uid("FETCH", str(uid), "(RFC822)")
-                        if status != "OK" or not email_data or not email_data[0]:
-                            continue
-
-                        raw = email_data[0][1]
-                        store_email(source, folder, uid, raw)
-                        
-                        # Delete from server if configured
-                        if delete_after_processing:
-                            try:
-                                # Mark email as deleted (IMAP standard)
-                                # If expunge is disabled, email stays flagged but visible in mail clients
-                                # If expunge is enabled, email is permanently removed
-                                conn.uid("STORE", str(uid), "+FLAGS", "(\\Deleted)")
-                            except Exception as e:
-                                log_error(source, f"Failed to mark UID {uid} as deleted in folder {folder}: {e}")
-                        
-                        if uid > max_uid:
-                            max_uid = uid
-                    
-                    # Expunge deleted emails only if expunge flag is enabled
-                    if delete_after_processing and expunge_deleted:
-                        try:
-                            conn.expunge()
-                        except Exception as e:
-                            log_error(source, f"Failed to expunge folder {folder}: {e}")
-
-                    if max_uid > last_uid:
-                        set_last_uid(account_id, folder, max_uid)
-
-            # success, break out of attempt loop
-            break
+            with ImapConnection.for_account(account, password) as conn:
+                _sync_imap_mailboxes(conn, account)
+            return
         except Exception as e:
-            # Treat common network/name resolution errors as transient
-            transient = isinstance(e, (OSError, socket.gaierror, socket.timeout, imaplib.IMAP4.abort))
-            msgstr = str(e)
-            if not transient:
-                if "Network is unreachable" in msgstr or "Temporary failure in name resolution" in msgstr or "timed out" in msgstr:
-                    transient = True
-
-            if transient:
-                log_error(source, f"Network error processing IMAP account {account_id} (attempt {attempt}/{max_attempts}): {e}", level="warning")
-                if attempt == max_attempts:
-                    # re-raise to be handled by outer process_account
-                    raise
-                time.sleep(backoff)
-                backoff *= 2
-                continue
-            else:
-                # Non-transient error; re-raise to be handled upstream
+            if not _is_transient_network_error(e):
                 raise
+            log_error(
+                source,
+                f"Network error processing IMAP account {account_id} (attempt {attempt}/{max_attempts}): {e}",
+                level="warning",
+            )
+            if attempt == max_attempts:
+                raise
+            time.sleep(backoff)
+            backoff *= 2
+
+
+def _sync_imap_mailboxes(conn, account):
+    """Archive new messages from every selectable mailbox of an account."""
+    status, mailboxes = conn.list()
+    if status != "OK":
+        raise RuntimeError(f"LIST failed: {status}")
+
+    fetch_failures = []
+    for mbox in mailboxes:
+        parsed = _parse_list_mailbox(mbox) if mbox is not None else None
+        if not parsed:
+            continue
+        flags, folder = parsed
+        if "\\noselect" in flags or "\\nonexistent" in flags:
+            continue
+        failure = _sync_imap_folder(conn, account, folder)
+        if failure:
+            fetch_failures.append(failure)
+
+    # Reported only after the remaining folders were synced, so one unreadable
+    # message cannot hold up the rest of the account.
+    if fetch_failures:
+        raise RuntimeError("; ".join(fetch_failures))
+
+
+def _sync_imap_folder(conn, account, folder: str):
+    """Archive the new messages of one folder.
+
+    Returns a description of the message the server failed to deliver, or None.
+    The folder stops there: advancing past that UID would skip it forever.
+    """
+    account_id = account["id"]
+    source = account["name"]
+    delete_after_processing = account.get("delete_after_processing", False)
+
+    # Open the folder read-only unless messages need to be deleted
+    try:
+        status, _ = conn.select(_quote_imap_folder(folder), readonly=not delete_after_processing)
+    except imaplib.IMAP4.abort:
+        raise  # the connection is gone; let the caller reconnect
+    except imaplib.IMAP4.error:
+        return None
+    if status != "OK":
+        return None
+
+    last_uid = get_last_uid(account_id, folder)
+    status, data = conn.uid("SEARCH", None, f"(UID {last_uid + 1}:*)" if last_uid > 0 else "ALL")
+    if status != "OK" or not data or not data[0]:
+        return None
+
+    # "n:*" always matches the newest message, even when it is already archived.
+    # Ascending order makes the highest stored UID a safe resume point.
+    uids = sorted(uid for uid in map(int, data[0].split()) if uid > last_uid)
+    max_uid = last_uid
+    failure = None
+    try:
+        for uid in uids:
+            status, email_data = conn.uid("FETCH", str(uid), "(RFC822)")
+            if status != "OK":
+                failure = f"Server failed to return message UID {uid} in folder {folder}: {status}"
+                break
+            raw = next((part[1] for part in email_data or [] if isinstance(part, tuple)), None)
+            if raw is None:
+                continue  # expunged between SEARCH and FETCH
+
+            store_email(source, folder, uid, raw)
+            max_uid = uid
+
+            if delete_after_processing:
+                # Without expunge the message stays flagged but may still be
+                # visible in mail clients.
+                try:
+                    conn.uid("STORE", str(uid), "+FLAGS", "(\\Deleted)")
+                except Exception as e:
+                    log_error(source, f"Failed to mark UID {uid} as deleted in folder {folder}: {e}")
+    finally:
+        # Keep the progress made before any failure so the next run resumes
+        # after the last archived message instead of refetching the folder.
+        if max_uid > last_uid:
+            set_last_uid(account_id, folder, max_uid)
+
+    # Not limited to polls that archived something: messages whose expunge
+    # failed earlier are still flagged and would otherwise wait for new mail.
+    if delete_after_processing and account.get("expunge_deleted", False):
+        try:
+            conn.expunge()
+        except Exception as e:
+            log_error(source, f"Failed to expunge folder {folder}: {e}")
+    return failure
 
 
 def process_gmail_account(account):
     """Process Gmail account via API"""
-    account_id = account["id"]
-    name = account["name"]
-    source = name
-    folder = "INBOX"  # Gmail uses labels, we'll use INBOX as folder
-    delete_after_processing = account.get("delete_after_processing", False)
-
-    # Get valid access token
-    access_token = get_valid_token(account_id, "gmail")
-    if not access_token:
-        raise Exception("Failed to get valid Gmail access token")
-
-    client = GmailClient(access_token)
-
-    # Get last sync token for delta sync
-    last_sync_token = get_last_sync_token(account_id, folder)
-
-    # Fetch new email IDs
-    email_ids = client.fetch_new_emails(last_sync_token)
-
-    # Process each email. Any failure (network, provider, or database) must keep
-    # the sync token unchanged so the failed message is retried on the next run
-    # instead of being permanently skipped by the delta.
-    had_error = False
-    for email_id in email_ids:
-        try:
-            # Get email in raw RFC822 format
-            raw_email = client.get_message_raw(email_id)
-            if not raw_email:
-                had_error = True
-                log_error(source, f"Empty raw response for Gmail email {email_id}")
-                break
-
-            # Collision-safe stable uid for this provider message
-            uid = resolve_provider_uid(source, folder, email_id)
-            store_email(source, folder, uid, raw_email)
-
-            # Delete from Gmail (move to trash) if configured
-            if delete_after_processing:
-                if not client.delete_message(email_id):
-                    log_error(source, f"Failed to delete Gmail email {email_id}")
-        except Exception as e:
-            had_error = True
-            log_error(source, f"Failed to fetch Gmail email {email_id}: {e}")
-            break
-
-    # Leave the sync token unchanged on failure so the failed message is retried,
-    # and raise so process_account records the error instead of clearing it.
-    if had_error:
-        raise RuntimeError(f"One or more Gmail emails failed for account {account_id}; sync token not advanced")
-
-    new_sync_token = client.get_sync_token()
-    if new_sync_token:
-        set_last_sync_token(account_id, folder, new_sync_token)
+    _process_api_account(account, "gmail", "Gmail", GmailClient, "get_message_raw", "get_sync_token", "sync token")
 
 
 def process_o365_account(account):
     """Process Office 365 account via Graph API"""
+    _process_api_account(account, "o365", "Office 365", O365Client, "get_message_mime", "get_delta_link", "delta link")
+
+
+def _process_api_account(account, account_type, label, client_class, fetch_method, token_method, token_label):
+    """Archive new messages from an API provider and advance its sync token.
+
+    Any failure (network, provider, or database) keeps the token unchanged, so
+    the failed message is retried on the next run instead of being skipped by
+    the incremental sync.
+    """
     account_id = account["id"]
-    name = account["name"]
-    source = name
+    source = account["name"]
     folder = "INBOX"
     delete_after_processing = account.get("delete_after_processing", False)
 
-    # Get valid access token
-    access_token = get_valid_token(account_id, "o365")
+    access_token = get_valid_token(account_id, account_type)
     if not access_token:
-        raise Exception("Failed to get valid Office 365 access token")
+        raise RuntimeError(f"Failed to get valid {label} access token")
 
-    client = O365Client(access_token)
+    client = client_class(access_token)
+    fetch_raw = getattr(client, fetch_method)
 
-    # Get last delta link for incremental sync
-    last_delta_link = get_last_sync_token(account_id, folder)
-
-    # Fetch new email IDs
-    email_ids = client.fetch_new_emails(last_delta_link)
-
-    # Process each email. Any failure must keep the delta link unchanged so the
-    # failed message is retried on the next run instead of being skipped forever.
-    had_error = False
-    for email_id in email_ids:
+    for email_id in client.fetch_new_emails(get_last_sync_token(account_id, folder)):
         try:
-            # Get email in MIME format
-            raw_email = client.get_message_mime(email_id)
+            raw_email = fetch_raw(email_id)
             if not raw_email:
-                had_error = True
-                log_error(source, f"Empty MIME response for Office 365 email {email_id}")
-                break
+                raise RuntimeError("the provider returned an empty message")
 
             # Collision-safe stable uid for this provider message
             uid = resolve_provider_uid(source, folder, email_id)
             store_email(source, folder, uid, raw_email)
 
-            # Delete from Office 365 if configured
-            if delete_after_processing:
-                if not client.delete_message(email_id):
-                    log_error(source, f"Failed to delete Office 365 email {email_id}")
+            if delete_after_processing and not client.delete_message(email_id):
+                log_error(source, f"Failed to delete {label} email {email_id}")
         except Exception as e:
-            had_error = True
-            log_error(source, f"Failed to fetch O365 email {email_id}: {e}")
-            break
+            if _is_missing_message(e):
+                # Deleted or moved between listing and download: there is
+                # nothing left to archive, and retrying can never succeed.
+                log_error(source, f"{label} email {email_id} no longer exists; skipped", level="warning")
+                continue
+            log_error(source, f"Failed to fetch {label} email {email_id}: {e}")
+            raise RuntimeError(
+                f"One or more {label} emails failed for account {account_id}; {token_label} not advanced"
+            ) from e
 
-    # Leave the delta link unchanged on failure so the failed message is retried,
-    # and raise so process_account records the error instead of clearing it.
-    if had_error:
-        raise RuntimeError(f"One or more Office 365 emails failed for account {account_id}; delta link not advanced")
+    new_token = getattr(client, token_method)()
+    if new_token:
+        set_last_sync_token(account_id, folder, new_token)
 
-    new_delta_link = client.get_delta_link()
-    if new_delta_link:
-        set_last_sync_token(account_id, folder, new_delta_link)
+
+def _is_missing_message(error: Exception) -> bool:
+    response = getattr(error, "response", None)
+    return (
+        isinstance(error, requests.exceptions.HTTPError)
+        and response is not None
+        and response.status_code in (404, 410)
+    )
 
 
 def get_last_sync_token(account_id: int, folder: str) -> str:
@@ -913,8 +804,6 @@ def set_last_sync_token(account_id: int, folder: str, token: str):
 
 def get_valid_token(account_id: int, account_type: str) -> str:
     """Get valid OAuth access token, refreshing if necessary"""
-    import requests
-    
     # Get token from database
     row = query(
         """
@@ -959,7 +848,6 @@ def get_valid_token(account_id: int, account_type: str) -> str:
         # Retry network requests transient failures (e.g. during server reboot / network flaps)
         max_attempts = 5
         backoff = 1
-        response = None
         for attempt in range(1, max_attempts + 1):
             try:
                 response = requests.post(
@@ -975,8 +863,12 @@ def get_valid_token(account_id: int, account_type: str) -> str:
                 response.raise_for_status()
                 break
             except (requests.exceptions.RequestException, OSError) as e:
-                log_error("OAuth", f"Network error refreshing token for account {account_id} (attempt {attempt}/{max_attempts}): {e}", level="warning")
-                if attempt == max_attempts:
+                log_error("OAuth", f"Error refreshing token for account {account_id} (attempt {attempt}/{max_attempts}): {e}", level="warning")
+                # A rejected request (revoked grant, wrong secret) stays rejected;
+                # only throttling and server-side failures are worth retrying.
+                status_code = getattr(getattr(e, "response", None), "status_code", None)
+                permanent = status_code is not None and 400 <= status_code < 500 and status_code not in (408, 429)
+                if permanent or attempt == max_attempts:
                     raise
                 time.sleep(backoff)
                 backoff *= 2
@@ -988,7 +880,6 @@ def get_valid_token(account_id: int, account_type: str) -> str:
         new_expiry = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
         
         # Encrypt and store new tokens
-        from security import encrypt_password
         encrypted_access = encrypt_password(new_access_token)
         encrypted_refresh = encrypt_password(new_refresh_token)
         
@@ -1034,37 +925,23 @@ def _delete_from_mail_servers(records, accounts_by_name, source_key="source", fo
         if not account:
             continue
 
-        account_type = account.get("account_type", "imap")
+        if account.get("account_type", "imap") != "imap":
+            continue
+
+        # Imports use negative UIDs and have no copy on the server
+        uids_by_folder = defaultdict(list)
+        for rec in recs:
+            if rec[uid_key] and rec[uid_key] > 0:
+                uids_by_folder[rec[folder_key]].append(rec[uid_key])
+        if not uids_by_folder:
+            continue
+
         try:
-            if account_type != "imap":
-                # Gmail/O365: skipped (would need OAuth token refresh)
-                continue
-
             password = decrypt_password(account["password_encrypted"])
-            with ImapConnection(
-                host=account["host"],
-                port=account["port"],
-                username=account["username"],
-                password=password,
-                use_ssl=account["use_ssl"],
-                require_starttls=account["require_starttls"],
-            ) as conn:
-                # Group by folder
-                recs_by_folder = defaultdict(list)
-                for rec in recs:
-                    recs_by_folder[rec[folder_key]].append(rec[uid_key])
-
-                for folder, uids in recs_by_folder.items():
+            with ImapConnection.for_account(account, password) as conn:
+                for folder, uids in uids_by_folder.items():
                     try:
-                        conn.select(_quote_imap_folder(folder), readonly=False)
-                        for uid in uids:
-                            if uid and uid > 0:  # Only real server UIDs (imports use negative UIDs)
-                                try:
-                                    conn.uid("STORE", str(uid), "+FLAGS", "(\\Deleted)")
-                                except Exception:
-                                    pass
-                        # Expunge to permanently remove
-                        conn.expunge()
+                        delete_messages(conn, folder, uids)
                     except Exception as e:
                         log_error("Retention", f"Failed to delete from IMAP folder {folder}: {e}")
         except Exception as e:
@@ -1145,25 +1022,30 @@ def purge_old_emails(settings=None):
     if not enable_purge:
         return
 
-    # Malformed retention settings must not crash the whole worker loop.
+    delete_from_mail_server = settings.get("retention_delete_from_mail_server", "false").lower() == "true"
+
+    # Malformed retention settings must not crash the whole worker loop, and a
+    # value below 1 would put the cutoff at (or after) now and purge everything.
     try:
         retention_value = int(settings.get("retention_value", 1))
     except (TypeError, ValueError):
+        retention_value = 0
+    if retention_value < 1:
         log_error("Retention", f"Invalid retention_value setting: {settings.get('retention_value')!r}")
         return
-    retention_unit = settings.get("retention_unit", "years")
-    delete_from_mail_server = settings.get("retention_delete_from_mail_server", "false").lower() == "true"
 
-    now = datetime.now(timezone.utc)
-    if retention_unit == "days":
-        cutoff = now - timedelta(days=retention_value)
-    elif retention_unit == "months":
-        cutoff = now - timedelta(days=retention_value * 30)  # Approximate
-    elif retention_unit == "years":
-        cutoff = now - timedelta(days=retention_value * 365)  # Approximate
-    else:
+    retention_unit = settings.get("retention_unit", "years")
+    days_per_unit = {"days": 1, "months": 30, "years": 365}.get(retention_unit)  # approximate
+    if days_per_unit is None:
         log_error("Retention", f"Invalid retention_unit setting: {retention_unit!r}")
         return
+
+    now = datetime.now(timezone.utc)
+    try:
+        cutoff = now - timedelta(days=retention_value * days_per_unit)
+    except OverflowError:
+        # Further back than datetime can express: nothing can be that old.
+        cutoff = datetime.min.replace(tzinfo=timezone.utc)
 
     # Account lookup for mail-server deletion (also used by the quarantine purge)
     accounts_by_name = {}
@@ -1236,22 +1118,29 @@ def purge_old_emails(settings=None):
         )
         log_error("Retention", f"Purged {total_deleted} old emails (delete_from_server={delete_from_mail_server})", level="info")
 
-    # Purge expired quarantined emails based on quarantine retention setting
-    # (independent cutoff: COALESCE(expires_at, quarantined_at)).
+    # Purge expired quarantined emails. expires_at already includes the retention
+    # period; records without one (manual quarantine) expire that many days after
+    # they were quarantined.
     try:
         try:
             retention_days = int(settings.get('clamav_quarantine_retention_days', '90'))
-        except (TypeError, ValueError):
+            if retention_days < 1:
+                raise ValueError("retention must be at least one day")
+            quarantine_cutoff = now - timedelta(days=retention_days)
+        except (TypeError, ValueError, OverflowError):
             retention_days = 90
-        quarantine_cutoff = datetime.now(timezone.utc) - timedelta(days=retention_days)
+            quarantine_cutoff = now - timedelta(days=retention_days)
+
+        expired_sql = "(expires_at < :now OR (expires_at IS NULL AND quarantined_at < :cutoff))"
+        expired_params = {"now": now, "cutoff": quarantine_cutoff}
 
         quarantined_to_delete = query(
-            """
+            f"""
             SELECT id, original_source, original_folder, original_uid
             FROM quarantined_emails
-            WHERE COALESCE(expires_at, quarantined_at) < :cutoff
+            WHERE {expired_sql}
             """,
-            {"cutoff": quarantine_cutoff},
+            expired_params,
         ).mappings().all()
 
         if quarantined_to_delete:
@@ -1265,13 +1154,10 @@ def purge_old_emails(settings=None):
                     uid_key="original_uid",
                 )
 
-            # Delete quarantined emails from database. RETURNING rowcount is not
-            # reliable across drivers, so count the returned rows instead.
-            deleted_rows = query("""
-                DELETE FROM quarantined_emails
-                WHERE COALESCE(expires_at, quarantined_at) < :cutoff RETURNING id
-            """, {"cutoff": quarantine_cutoff}).all()
-            deleted = len(deleted_rows)
+            deleted = execute(
+                "DELETE FROM quarantined_emails WHERE id = ANY(:ids)",
+                {"ids": [row["id"] for row in quarantined_to_delete]},
+            ).rowcount
 
             if deleted:
                 # Track quarantined email deletions
