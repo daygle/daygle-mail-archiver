@@ -317,7 +317,7 @@ def forgot_password_form(request: Request):
     return templates.TemplateResponse("forgot-password.html", {"request": request})
 
 
-def _send_reset_link(request: Request, user) -> None:
+def _send_reset_link(public_base: str, user) -> None:
     """Store a new reset token for a user and email the link (valid 1 hour)."""
     token = secrets.token_urlsafe(32)
     execute("""
@@ -326,15 +326,11 @@ def _send_reset_link(request: Request, user) -> None:
         WHERE id = :id
     """, {"t": _hash_reset_token(token), "id": user["id"]})
 
-    # Prefer PUBLIC_BASE_URL (same as OAuth redirects) so reset links
-    # are not built from an internal proxy host or request header.
-    public_base = (get_config("PUBLIC_BASE_URL") or "").rstrip("/")
-    base = public_base or str(request.base_url).rstrip("/")
     body = (
         f"Hello {user.get('username') or ''},\n\n"
         f"A request was received to reset your Daygle Mail Archiver password. "
         f"If you did not request this, you can ignore this message.\n\n"
-        f"To reset your password, visit the following link:\n{base}/reset-password?token={token}\n\n"
+        f"To reset your password, visit the following link:\n{public_base}/reset-password?token={token}\n\n"
         "This link will expire in 1 hour.\n\n"
         "If you have trouble, contact your administrator.\n"
     )
@@ -344,10 +340,31 @@ def _send_reset_link(request: Request, user) -> None:
 @router.post("/forgot-password")
 def forgot_password_submit(request: Request, email: str = Form(...), language: str = Form('en')):
     set_language(request, language)
+
+    # Never fall back to the request's own address: it comes from the Host
+    # header, so anyone could have a victim emailed a valid reset token inside a
+    # link to a site they control.
+    public_base = (get_config("PUBLIC_BASE_URL") or "").strip().rstrip("/")
+    if not public_base:
+        log(
+            "error",
+            "Auth",
+            "Password reset email not sent: set public_base_url (or PUBLIC_BASE_URL) to the "
+            "address users open, then restart the API",
+        )
+        # The same for every address, so it does not reveal which accounts exist.
+        return templates.TemplateResponse(
+            "forgot-password.html",
+            {
+                "request": request,
+                "error": "Password reset by email is not set up on this server. Please contact your administrator.",
+            },
+        )
+
     try:
         user = query("SELECT id, username, email FROM users WHERE lower(email) = lower(:e)", {"e": email}).mappings().first()
         if user:
-            _send_reset_link(request, user)
+            _send_reset_link(public_base, user)
     except Exception as e:
         # The response stays generic; the reason is only visible to administrators.
         log("error", "Auth", f"Failed to process a password reset request: {e}")

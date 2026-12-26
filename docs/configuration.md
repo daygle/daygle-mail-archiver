@@ -38,7 +38,7 @@ The API and worker read environment variables and the optional `daygle_mail_arch
 | `CLAMAV_QUARANTINE_KEY` | Worker/API when encryption is enabled | Dedicated Fernet key for quarantined raw messages |
 | `ALLOWED_ORIGINS` | API | Comma-separated CORS origins; use an explicit list in production |
 | `SESSION_HTTPS_ONLY` | API behind HTTPS | Marks session cookies Secure |
-| `PUBLIC_BASE_URL` | OAuth behind a reverse proxy | External URL used to build exact Gmail and Microsoft callback URLs |
+| `PUBLIC_BASE_URL` | Password-reset emails; OAuth behind a reverse proxy | External URL used in password-reset links and to build exact Gmail and Microsoft callback URLs. Without it, reset emails are not sent |
 | `CLAMAV_HOST`, `CLAMAV_PORT` | API/worker defaults | ClamAV service address |
 
 Database-backed settings such as scan action, scan size, quarantine retention, failure grace period, SMTP, retention, page size, and auto-logout are managed from **Global Settings** after setup.
