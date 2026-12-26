@@ -11,6 +11,7 @@ from collections import defaultdict
 import requests
 from sqlalchemy.exc import IntegrityError
 
+from alert_mailer import mailer
 from db import query, execute
 from security import decrypt_password, decrypt_oauth_secret, encrypt_password
 from imap_client import ImapConnection
@@ -243,11 +244,12 @@ def log_error(source: str, message: str, details: str = "", level: str = "error"
 
 
 def create_alert(alert_type: str, title: str, message: str, details: str = None, trigger_key: str = None):
-    """Create a system alert; see :func:`shared.alert_triggers.create_alert`."""
+    """Create and email a system alert; see :func:`shared.alert_triggers.create_alert`."""
     alert_triggers.create_alert(
         alert_type, title, message, details, trigger_key,
         query=query, execute=execute,
         on_error=lambda error: log_error("Alert", error, level="warning"),
+        on_created=mailer.enqueue,
     )
 
 
@@ -1222,4 +1224,5 @@ def main_loop():
         time.sleep(60)
 
 if __name__ == "__main__":
+    mailer.start(lambda level, source, message, details: log_error(source, message, details, level))
     main_loop()

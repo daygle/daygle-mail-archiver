@@ -54,12 +54,15 @@ def get_alert_trigger(trigger_key: str, query=None) -> tuple[bool, str] | None:
     return value
 
 
-def create_alert(alert_type, title, message, details=None, trigger_key=None, *, query, execute, on_error):
+def create_alert(
+    alert_type, title, message, details=None, trigger_key=None, *, query, execute, on_error, on_created
+):
     """Insert a system alert, honouring the trigger configured for ``trigger_key``.
 
     A disabled trigger suppresses the alert, and a configured severity replaces
     ``alert_type``. Never raises: a failed insert is passed to ``on_error`` as a
-    message so it cannot interrupt email processing.
+    message so it cannot interrupt email processing. A stored alert is passed to
+    ``on_created`` as ``(id, alert_type, title, message)``.
     """
     if trigger_key:
         trigger = get_alert_trigger(trigger_key, query=query)
@@ -69,12 +72,14 @@ def create_alert(alert_type, title, message, details=None, trigger_key=None, *, 
                 return
 
     try:
-        execute(
+        alert_id = execute(
             """
             INSERT INTO alerts (alert_type, title, message, details)
             VALUES (:alert_type, :title, :message, :details)
+            RETURNING id
             """,
             {"alert_type": alert_type, "title": title, "message": message, "details": details},
-        )
+        ).first()[0]
+        on_created(alert_id, alert_type, title, message)
     except Exception as e:
         on_error(f"Failed to create alert '{title}': {e}")

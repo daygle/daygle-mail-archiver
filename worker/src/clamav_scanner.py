@@ -8,6 +8,7 @@ from typing import Optional, Tuple
 import pyclamd
 from cryptography.fernet import Fernet
 
+from alert_mailer import mailer
 from config import get_config
 from db import query, execute
 
@@ -47,10 +48,10 @@ def log_info(message: str, details: str = ""):
 
 
 def create_alert(alert_type: str, title: str, message: str, details: str = None, trigger_key: str = None):
-    """Create a system alert; see :func:`shared.alert_triggers.create_alert`."""
+    """Create and email a system alert; see :func:`shared.alert_triggers.create_alert`."""
     alert_triggers.create_alert(
         alert_type, title, message, details, trigger_key,
-        query=query, execute=execute, on_error=log_warning,
+        query=query, execute=execute, on_error=log_warning, on_created=mailer.enqueue,
     )
 
 

@@ -27,14 +27,16 @@ sys.path.insert(0, str(WORKER_SRC))
 os.environ.setdefault("DB_DSN", "postgresql+psycopg2://test:test@localhost:5432/test")
 os.environ.setdefault("IMAP_PASSWORD_KEY", Fernet.generate_key().decode())
 
+import alert_mailer  # noqa: E402
 import worker  # noqa: E402
 import clamav_scanner  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
 def _clear_cache():
-    """Isolate the module-level TTL cache between tests."""
+    """Isolate the module-level TTL cache and mail queue between tests."""
     alert_triggers._cache.clear()
+    alert_mailer.mailer._pending.clear()
     yield
     alert_triggers._cache.clear()
 
@@ -58,6 +60,13 @@ class _Row:
         return dict(self._data)
 
 
+class _InsertedAlert:
+    """Result of the alert's ``INSERT ... RETURNING id``."""
+
+    def first(self):
+        return (1,)
+
+
 class _QueryRecorder:
     """Answers alert_triggers lookups and counts how many actually ran."""
 
@@ -74,6 +83,7 @@ class _QueryRecorder:
 
     def execute(self, sql, params=None):
         self.executed.append((sql, params))
+        return _InsertedAlert()
 
 
 # ---------------------------------------------------------------------------
@@ -191,3 +201,26 @@ def test_clamav_create_alert_disabled_skips(monkeypatch):
 
     clamav_scanner.create_alert("error", "t", "m", trigger_key="clamav_error")
     assert fake.executed == []
+
+
+@pytest.mark.parametrize("module", [worker, clamav_scanner])
+def test_created_alert_is_queued_for_email_with_the_configured_type(monkeypatch, module):
+    fake = _QueryRecorder({"alert_type": "warning", "enabled": True})
+    monkeypatch.setattr(module, "query", fake)
+    monkeypatch.setattr(module, "execute", fake.execute)
+
+    module.create_alert("error", "t", "m", trigger_key="virus_detected")
+
+    assert dict(alert_mailer.mailer._pending) == {"t": [(1, "warning", "m")]}
+
+
+def test_disabled_or_unsaved_alerts_are_not_emailed(monkeypatch):
+    def failing_execute(sql, params=None):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(worker, "execute", failing_execute)
+    monkeypatch.setattr(worker, "query", _QueryRecorder({"alert_type": "warning", "enabled": False}))
+    worker.create_alert("error", "t", "m", trigger_key="disabled")
+    worker.create_alert("error", "t", "m")
+
+    assert not alert_mailer.mailer._pending

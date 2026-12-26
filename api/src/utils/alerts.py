@@ -2,9 +2,12 @@
 Alert system for managing system notifications and email alerts
 """
 from typing import List, Optional
+
+from shared import alert_email
+
+from .crypto import decrypt_password
 from .db import query, execute
 from .logger import log
-from .email import get_smtp_config, send_alert_email
 
 
 def create_alert(
@@ -176,48 +179,8 @@ def get_unacknowledged_count() -> int:
 
 
 def _send_alert_email(alert_id: int, alert_type: str, title: str, message: str) -> None:
-    """
-    Send email notification for an alert
-
-    Args:
-        alert_id: Alert ID
-        alert_type: Alert type
-        title: Alert title
-        message: Alert message
-    """
-    try:
-        if not get_smtp_config()["enabled"]:
-            return
-
-        # Get admin users with email addresses and email notifications enabled
-        admin_users = query("""
-            SELECT DISTINCT u.email
-            FROM users u
-            JOIN user_roles ur ON ur.user_id = u.id
-            JOIN role_permissions rp ON rp.role_id = ur.role_id
-            JOIN permissions p ON p.id = rp.permission_id
-            WHERE p.name = 'manage_global_settings'
-            AND u.email IS NOT NULL
-            AND u.email != ''
-            AND u.enabled = TRUE
-            AND u.email_notifications = TRUE
-        """).mappings().all()
-
-        recipients = [user["email"] for user in admin_users]
-
-        if not recipients:
-            log("warning", "Alert", f"No admin email addresses found for alert {alert_id}", "")
-            return
-
-        subject = f"Daygle Mail Archiver Alert: {title}"
-
-        # Send the alert email
-        if send_alert_email(alert_type, subject, message, recipients):
-            # Mark email as sent
-            execute("UPDATE alerts SET email_sent = TRUE WHERE id = :alert_id", {"alert_id": alert_id})
-            log("info", "Alert", f"Email sent for alert {alert_id} to {len(recipients)} recipients", "")
-        else:
-            log("error", "Alert", f"Failed to send email for alert {alert_id}", "")
-
-    except Exception as e:
-        log("error", "Alert", f"Error sending alert email for alert {alert_id}: {str(e)}", "")
+    """Email an alert to the administrators; failures are logged, not raised."""
+    alert_email.deliver(
+        [alert_id], alert_type, title, message,
+        query=query, execute=execute, decrypt=decrypt_password, log=log,
+    )
