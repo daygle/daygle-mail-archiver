@@ -12,6 +12,7 @@ from ..utils.config import get_config
 from cryptography.fernet import Fernet
 from ..utils.alerts import create_alert
 from ..utils.email_parser import compute_signature, decompress, parse_email
+from ..utils.integrity import IntegrityChecker
 from ..utils.timezone import (
     format_datetime,
     format_email_date,
@@ -93,6 +94,20 @@ def _decrypt_quarantine_raw(raw, fernet) -> tuple:
         return fernet.decrypt(raw), 'decrypted'
     except Exception:
         return raw, 'failed'
+
+
+def _read_stored(raw, compressed: bool):
+    """The original bytes of a quarantined message, or None when it cannot be decrypted."""
+    data, status = _decrypt_quarantine_raw(raw, _get_quarantine_fernet())
+    if status == 'failed':
+        return None
+    try:
+        return decompress(data, compressed)
+    except Exception:
+        return data  # damaged; the signature will not match
+
+
+_integrity = IntegrityChecker('quarantined_emails', 'quarantined', _read_stored)
 
 
 def _prepare_restore_item(item, fernet) -> tuple:
@@ -417,10 +432,7 @@ def list_quarantine(
         f'''
         SELECT id, original_source, original_folder, date, subject, sender, recipients, virus_name,
                quarantined_at, expires_at, signature,
-               -- Only transfer raw bytes for rows that have a signature to check;
-               -- signature-less rows short-circuit to 'no_signature' without them.
-               CASE WHEN signature IS NOT NULL THEN raw_email ELSE NULL END AS raw_email,
-               CASE WHEN signature IS NOT NULL THEN compressed ELSE NULL END AS compressed
+               CAST(xmin AS TEXT) AS row_version
         FROM quarantined_emails
         {where_sql}
         ORDER BY {order_sql}
@@ -449,73 +461,10 @@ def list_quarantine(
     except Exception as exc:
         log("error", "Quarantine", f"Failed to load quarantine stats: {exc}", "")
 
-    # Compute integrity for each quarantined item if possible
     processed = []
-    fernet = _get_quarantine_fernet()
-
     for r in rows:
         ir = dict(r)
-        integrity = 'unknown'
-        integrity_reason = None
-
-        try:
-            stored_sig = ir.get('signature')
-            if stored_sig is None:
-                # Signature-less rows short-circuit: the SQL CASE already left
-                # raw_email NULL, so no decrypt/decompress is performed.
-                integrity = 'no_signature'
-                integrity_reason = 'No signature was stored when this email was quarantined'
-            else:
-                data = ir.get('raw_email')
-                if data is None:
-                    integrity = 'no_raw'
-                    integrity_reason = 'No raw email data available'
-                else:
-                    data, decrypt_status = _decrypt_quarantine_raw(data, fernet)
-                    decryption_successful = decrypt_status != 'failed'
-
-                    # Ensure bytes for DB blobs (memoryview)
-                    if isinstance(data, memoryview):
-                        data = data.tobytes()
-                    elif data is not None and not isinstance(data, (bytes, bytearray)):
-                        try:
-                            data = bytes(data)
-                        except Exception:
-                            pass
-
-                    # Decompress using the stored flag (same as the emails list)
-                    if data is not None:
-                        try:
-                            data = decompress(data, bool(ir.get('compressed')))
-                        except Exception:
-                            pass  # leave data as-is; the signature comparison will report the mismatch
-
-                    try:
-                        current_sig = compute_signature(data) if decryption_successful else None
-                    except Exception:
-                        current_sig = None
-
-                    if not decryption_successful:
-                        integrity = 'encrypted'
-                        integrity_reason = 'Could not decrypt file to verify integrity'
-                    elif current_sig is None:
-                        integrity = 'unknown'
-                        integrity_reason = 'Could not compute current signature'
-                    elif stored_sig == current_sig:
-                        integrity = 'ok'
-                        integrity_reason = 'The current hash matches the original signature'
-                    else:
-                        integrity = 'modified'
-                        integrity_reason = 'Stored hash does not match current hash'
-
-        except Exception as e:
-            integrity = 'unknown'
-            integrity_reason = f'Error checking integrity: {str(e)}'
-
-        ir.pop('raw_email', None)
-        ir.pop('compressed', None)
-        ir['integrity'] = integrity
-        ir['integrity_reason'] = integrity_reason
+        ir['integrity'], ir['integrity_reason'] = _integrity.check(ir)
 
         # Format quarantined_at
         if ir["quarantined_at"] and hasattr(ir["quarantined_at"], 'strftime'):

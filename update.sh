@@ -319,13 +319,13 @@ apply_schema() {
     log_info "Applying database schema updates..."
     cd "$ROOT_DIR"
 
-    local pg_user="${POSTGRES_USER:-daygle_mail_archiver}"
-    local pg_db="${POSTGRES_DB:-daygle_mail_archiver}"
+    # Knows the configured database name and user
+    local db_script="/usr/local/bin/daygle-entrypoint.sh"
 
     # Wait for the database to be ready (it should already be healthy after start_containers,
     # but we poll for up to 30 seconds to handle any edge-case timing)
     local attempts=0
-    until $DOCKER_COMPOSE exec -T db pg_isready -U "$pg_user" -d "$pg_db" > /dev/null 2>&1; do
+    until $DOCKER_COMPOSE exec -T db bash "$db_script" healthcheck > /dev/null 2>&1; do
         if [ $attempts -ge 15 ]; then
             log_error "Database did not become ready in time - the schema was not updated"
             log_info "Once the database is running, retry with: ./update.sh --apply-db"
@@ -344,7 +344,7 @@ apply_schema() {
     local schema_output
     if schema_output=$($DOCKER_COMPOSE exec -T db \
             env PGOPTIONS="-c client_min_messages=WARNING" \
-            psql -U "$pg_user" -d "$pg_db" -q -v ON_ERROR_STOP=1 \
+            bash "$db_script" psql -q -v ON_ERROR_STOP=1 \
             < "$ROOT_DIR/db/schema.sql" 2>&1); then
         log_success "Database schema updated"
     else

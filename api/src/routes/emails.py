@@ -33,10 +33,13 @@ from ..utils.timezone import (
 from ..utils.alerts import create_alert
 from ..utils.permissions import PermissionChecker, require_permission, PERMISSIONS
 from ..utils.i18n import request_gettext
+from ..utils.integrity import IntegrityChecker
 from ..utils.clamav_scanner import ClamAVScanner
 from ..utils.web import flash, require_login
 
 router = APIRouter()
+
+_integrity = IntegrityChecker("emails", "archived", decompress)
 
 # Shared scanner for the import path. Constructing a ClamAVScanner per email
 # would run a settings DB query and open a clamd connection for every message
@@ -435,10 +438,7 @@ def list_emails(
         f"""
         SELECT id, source, folder, uid, subject, sender, recipients, date, created_at,
                virus_scanned, virus_detected, virus_name, scan_timestamp, signature,
-               -- Only transfer raw bytes for rows that have a signature to check;
-               -- signature-less rows short-circuit to 'no_signature' without them.
-               CASE WHEN signature IS NOT NULL THEN raw_email ELSE NULL END AS raw_email,
-               CASE WHEN signature IS NOT NULL THEN compressed ELSE NULL END AS compressed
+               CAST(xmin AS TEXT) AS row_version
         FROM emails
         WHERE quarantined = FALSE
         {where_sql}
@@ -470,43 +470,10 @@ def list_emails(
 
     msg = request.session.pop("flash", None)
 
-    # Compute integrity per-row (may be expensive because it needs raw bytes)
     processed = []
     for r in rows:
         rr = dict(r)
-        integrity = "unknown"
-        integrity_reason = None
-        try:
-            stored_sig = rr.get("signature")
-            raw_blob = rr.get("raw_email")
-            compressed_flag = rr.get("compressed")
-            if stored_sig is None:
-                # Nothing to compare against - skip decompressing and hashing
-                # the raw bytes entirely (the row's raw was not even fetched).
-                integrity = "no_signature"
-                integrity_reason = "No signature was stored when this email was archived"
-            elif raw_blob is not None:
-                raw = decompress(raw_blob, compressed_flag)
-                try:
-                    current_sig = compute_signature(raw)
-                except Exception:
-                    current_sig = None
-
-                if current_sig is None:
-                    integrity = "unknown"
-                    integrity_reason = "Could not compute current signature"
-                elif stored_sig == current_sig:
-                    integrity = "ok"
-                    integrity_reason = "The current hash matches the original signature"
-                else:
-                    integrity = "modified"
-                    integrity_reason = "Stored hash does not match current hash"
-            else:
-                integrity = "no_raw"
-                integrity_reason = "No raw email data available"
-        except Exception as e:
-            integrity = "unknown"
-            integrity_reason = f"Could not read attachment file from storage: {str(e)}"
+        rr["integrity"], rr["integrity_reason"] = _integrity.check(rr)
 
         # Format email and scan timestamps according to user preferences.
         rr["date_formatted"] = format_email_date(
@@ -521,11 +488,6 @@ def list_emails(
             if rr.get("scan_timestamp") else None
         )
 
-        # remove large raw fields before sending to template
-        rr.pop("raw_email", None)
-        rr.pop("compressed", None)
-        rr["integrity"] = integrity
-        rr["integrity_reason"] = integrity_reason
         processed.append(rr)
 
     return templates.TemplateResponse(

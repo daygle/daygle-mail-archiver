@@ -8,11 +8,16 @@
 #   cp daygle_mail_archiver.conf.example daygle_mail_archiver.conf
 #   # Edit daygle_mail_archiver.conf with your settings
 #   docker compose up -d --build
+#
+# Write every value as it is, without quotes. Exception: "%%" means a single "%".
 # ============================================
 
 [database]
 # PostgreSQL Database Configuration
-# These settings configure both the database container and application connections
+# These settings configure both the database container and application connections.
+# A changed password takes effect after:
+#   docker compose up -d --force-recreate db api worker
+# Do not change name and user once the database exists: that does not rename them.
 name = daygle_mail_archiver
 user = daygle_mail_archiver
 password = change_me
@@ -55,3 +60,10 @@ session_https_only = false
 # without this the callback URI is derived from the internal request URL
 # (e.g. http://api:8000) which will not match.
 # public_base_url = https://archive.example.com
+
+# Address of your reverse proxy, as this app sees it (comma-separated addresses
+# or ranges). Needed to record the visitors' own IP addresses: without it, the
+# proxy's address is recorded for everyone, because the X-Forwarded-For header
+# can be forged. A proxy on the Docker host appears as the gateway of the Docker
+# network; the "Last Login IP" on your profile page shows the address to use.
+# trusted_proxies = 172.18.0.1

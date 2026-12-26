@@ -1,0 +1,2 @@
+# The database container runs this on Linux, also from a Windows checkout
+*.sh text eol=lf

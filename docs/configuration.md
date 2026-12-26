@@ -28,7 +28,11 @@ The example file is intentionally a template. Never deploy it unchanged and neve
 
 ## Configuration sources
 
-The API and worker read environment variables and the optional `daygle_mail_archiver.conf` INI file. Environment variables take precedence. Important values include:
+The API and worker read environment variables and the optional `daygle_mail_archiver.conf` INI file. Environment variables take precedence. With Docker Compose, only the variables listed in `docker-compose.yml` reach the containers; set those in the shell or in a `.env` file.
+
+Write values in the conf file as they are, without quotes. A `%` can be written as it is; `%%` also means a single `%`, so write `%%%%` for two in a row.
+
+Important values include:
 
 | Setting | Required/when used | Description |
 | --- | --- | --- |
@@ -39,9 +43,22 @@ The API and worker read environment variables and the optional `daygle_mail_arch
 | `ALLOWED_ORIGINS` | API | Comma-separated CORS origins; use an explicit list in production |
 | `SESSION_HTTPS_ONLY` | API behind HTTPS | Marks session cookies Secure |
 | `PUBLIC_BASE_URL` | Password-reset emails; OAuth behind a reverse proxy | External URL used in password-reset links and to build exact Gmail and Microsoft callback URLs. Without it, reset emails are not sent |
+| `TRUSTED_PROXIES` | API behind a reverse proxy | Comma-separated proxy addresses or ranges whose `X-Forwarded-For` header is believed |
 | `CLAMAV_HOST`, `CLAMAV_PORT` | API/worker defaults | ClamAV service address |
 
 Database-backed settings such as scan action, scan size, quarantine retention, failure grace period, SMTP, retention, page size, and auto-logout are managed from **Global Settings** after setup.
+
+## Database login
+
+The `[database]` section sets the login of the bundled database and of the applications. The database takes the password from there each time it starts, so to change it, edit the conf file and run:
+
+```bash
+docker compose up -d --force-recreate db api worker
+```
+
+`name` and `user` are used when the database is first created; changing them later does not rename anything, and the applications can then no longer log in. If you connect with a `DB_DSN` instead, the password in the database is left alone.
+
+Versions before December 2026 ignored this section under Docker Compose, so their databases use `daygle_mail_archiver` as name and user, unless `POSTGRES_*` variables were set. Before updating from one, check that `name` and `user` in your conf file match. If they do not, the applications cannot log in after the update until you correct them; no data is lost.
 
 ## Reverse proxy and OAuth
 
@@ -52,7 +69,10 @@ When the API is behind a reverse proxy, configure the public HTTPS origin, for e
 public_base_url = https://archive.example.com
 session_https_only = true
 allowed_origins = https://archive.example.com
+trusted_proxies = 172.18.0.1
 ```
+
+`trusted_proxies` makes the app record each visitor's own IP address for logins and password-reset requests. It lists the proxy's address as the app sees it, or a range such as `172.18.0.0/16`. Until it is set, the app records the proxy's address for everyone, because any visitor can send an `X-Forwarded-For` header. That recorded address (the **Last Login IP** on your profile page) is the one to enter. A proxy on the Docker host appears as the gateway of the Docker network, and so do other programs on that host, so let only the proxy reach port 8000. The proxy must add the visitor's address to `X-Forwarded-For`, as Caddy and Traefik do by default and nginx does with `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`.
 
 Register the redirect URI displayed in the Fetch Account edit form with Google or Microsoft. The account ID is part of the callback path. The registered URI must match the generated scheme, host, port, and path exactly.
 

@@ -11,7 +11,7 @@ import configparser
 import os
 from pathlib import Path
 from typing import Iterable, Optional
-from urllib.parse import quote_plus
+from urllib.parse import quote
 
 CONF_FILENAME = "daygle_mail_archiver.conf"
 
@@ -23,17 +23,18 @@ _SECURITY_OPTIONS = {
     "ALLOWED_ORIGINS": "allowed_origins",
     "SESSION_HTTPS_ONLY": "session_https_only",
     "PUBLIC_BASE_URL": "public_base_url",
+    "TRUSTED_PROXIES": "trusted_proxies",
 }
 
-_ENV_VARS = (
-    "DB_NAME", "DB_USER", "DB_PASS", "DB_DSN",
-    "POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD",
-    *_SECURITY_OPTIONS,
-)
-
-
-def _build_dsn(user: str, password: str, host: str, port: str, name: str) -> str:
-    return f"postgresql+psycopg2://{quote_plus(user)}:{quote_plus(password)}@{host}:{port}/{name}"
+# Option names in the [database] section, with the defaults that the database
+# container uses too (db/entrypoint.sh).
+_DATABASE_OPTIONS = {
+    "POSTGRES_DB": ("name", "daygle_mail_archiver"),
+    "POSTGRES_USER": ("user", "daygle_mail_archiver"),
+    "POSTGRES_PASSWORD": ("password", "change_me"),
+    "POSTGRES_HOST": ("host", "db"),
+    "POSTGRES_PORT": ("port", "5432"),
+}
 
 
 class Config:
@@ -49,54 +50,45 @@ class Config:
                 break
         self._load_from_environment()
 
+    @staticmethod
+    def _option(parser: configparser.ConfigParser, section: str, option: str) -> Optional[str]:
+        """Read an option; a ``%`` may be written as it is, or as ``%%``."""
+        try:
+            return parser.get(section, option, fallback=None)
+        except configparser.InterpolationError:
+            return parser.get(section, option, raw=True).replace("%%", "%")
+
     def _load_from_conf(self, conf_file: Path) -> None:
         parser = configparser.ConfigParser()
         parser.read(conf_file)
 
         if parser.has_section("database"):
-            name = parser.get("database", "name", fallback=None)
-            user = parser.get("database", "user", fallback=None)
-            password = parser.get("database", "password", fallback=None)
-            self._config.update(DB_NAME=name, DB_USER=user, DB_PASS=password)
-            self._config.update(POSTGRES_DB=name, POSTGRES_USER=user, POSTGRES_PASSWORD=password)
-            if name and user and password:
-                self._config["DB_DSN"] = _build_dsn(
-                    user,
-                    password,
-                    parser.get("database", "host", fallback="db"),
-                    parser.get("database", "port", fallback="5432"),
-                    name,
-                )
+            for key, (option, _) in _DATABASE_OPTIONS.items():
+                self._config[key] = self._option(parser, "database", option)
 
         if parser.has_section("security"):
             for key, option in _SECURITY_OPTIONS.items():
-                self._config[key] = parser.get("security", option, fallback=None)
+                self._config[key] = self._option(parser, "security", option)
 
     def _load_from_environment(self) -> None:
-        for var in _ENV_VARS:
+        # Docker Compose passes unset variables as empty ones; those do not count.
+        for var in ("DB_DSN", *_DATABASE_OPTIONS, *_SECURITY_OPTIONS):
             value = os.getenv(var)
             if value:
                 self._config[var] = value
 
-        # Construct (or reconstruct) DB_DSN from POSTGRES_* values when DB_DSN is
-        # not set yet or a POSTGRES_* variable is given explicitly, so the
-        # database container and the applications always share credentials.
-        if os.getenv("DB_DSN"):
-            return
-        user = self._config.get("POSTGRES_USER")
-        password = self._config.get("POSTGRES_PASSWORD")
-        name = self._config.get("POSTGRES_DB")
-        has_postgres_env = any(
-            os.getenv(var) for var in ("POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB")
+        if not self._config.get("DB_DSN"):
+            self._config["DB_DSN"] = self._build_dsn()
+
+    def _build_dsn(self) -> str:
+        """The database address, from the single settings and their defaults."""
+        name, user, password, host, port = (
+            self._config.get(key) or default for key, (_, default) in _DATABASE_OPTIONS.items()
         )
-        if (has_postgres_env or not self._config.get("DB_DSN")) and user and password and name:
-            self._config["DB_DSN"] = _build_dsn(
-                user,
-                password,
-                os.getenv("POSTGRES_HOST", "db"),
-                os.getenv("POSTGRES_PORT", "5432"),
-                name,
-            )
+        return (
+            f"postgresql+psycopg2://{quote(user, safe='')}:{quote(password, safe='')}"
+            f"@{host}:{port}/{quote(name, safe='')}"
+        )
 
     def get(self, key: str, default: Optional[str] = None) -> Optional[str]:
         """Return a configuration value, or ``default`` when it is not set."""

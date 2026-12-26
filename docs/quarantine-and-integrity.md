@@ -50,6 +50,8 @@ Archived email integrity is based on a SHA-256 signature of the raw RFC822 bytes
 - **No raw data**: the bytes are unavailable for verification
 - **Unknown**: verification could not be completed
 
+The Emails and Quarantine lists check a message the first time they show it and again whenever its database row has changed. The page of a single message and **Verify** always check the stored bytes. To make the lists check everything again, for example after a disk problem, restart the API.
+
 Integrity verification detects tampering or unexpected changes; it does not encrypt data. A valid signature also does not mean that the email is safe-ClamAV results and integrity results answer different questions.
 
 ## Optional quarantine encryption
