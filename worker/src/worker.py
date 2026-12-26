@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 
 from alert_mailer import mailer
 from db import query, execute
+from disk_space import DiskSpaceMonitor
 from security import decrypt_password, decrypt_oauth_secret, encrypt_password
 from imap_client import ImapConnection
 from gmail_client import GmailClient
@@ -1262,6 +1263,12 @@ def main_loop():
         # Short sleep before checking again (60 seconds allows for responsive polling)
         time.sleep(60)
 
+def _log(level: str, source: str, message: str, details: str):
+    """``log_error`` with the argument order the background threads use."""
+    log_error(source, message, details, level)
+
+
 if __name__ == "__main__":
-    mailer.start(lambda level, source, message, details: log_error(source, message, details, level))
+    mailer.start(_log)
+    DiskSpaceMonitor(create_alert, _log).start()
     main_loop()

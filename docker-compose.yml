@@ -62,6 +62,8 @@ services:
       - ./daygle_mail_archiver.conf:/app/daygle_mail_archiver.conf:ro
       # Shared package (db.py etc.) used by both the API and worker
       - ./shared:/app/shared:ro
+      # Only used to measure free space for the low disk space alert
+      - db_data:/db_data:ro
     depends_on:
       db:
         condition: service_healthy
