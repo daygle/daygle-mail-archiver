@@ -23,6 +23,7 @@ _SECURITY_OPTIONS = {
     "ALLOWED_ORIGINS": "allowed_origins",
     "SESSION_HTTPS_ONLY": "session_https_only",
     "PUBLIC_BASE_URL": "public_base_url",
+    "TRUSTED_PROXIES": "trusted_proxies",
 }
 
 _ENV_VARS = (
