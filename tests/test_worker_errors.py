@@ -86,7 +86,7 @@ def test_process_account_records_error_instead_of_success(monkeypatch):
 
 def test_process_gmail_account_keeps_sync_token_on_message_failure(monkeypatch):
     class _FailingGmailClient:
-        def __init__(self, token):
+        def __init__(self, token, last_success):
             pass
 
         def fetch_new_emails(self, last_sync_token):

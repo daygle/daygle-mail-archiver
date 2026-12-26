@@ -1,28 +1,32 @@
 """Gmail API client for fetching emails"""
 import requests
 import base64
+from datetime import datetime, timedelta
 from typing import List, Dict, Optional
+
+# Mail that arrived while the last sync was running predates its completion, so
+# a catch-up starts this much earlier. Messages already archived are recognised.
+CATCH_UP_OVERLAP = timedelta(days=2)
 
 
 class GmailClient:
     """Client for fetching emails from Gmail API"""
     
-    def __init__(self, access_token: str):
+    def __init__(self, access_token: str, last_success: Optional[datetime] = None):
+        """``last_success`` is when the account last synced completely, if ever."""
         self.access_token = access_token
         self.base_url = "https://gmail.googleapis.com/gmail/v1/users/me"
         self.headers = {
             "Authorization": f"Bearer {access_token}",
             "Accept": "application/json"
         }
+        self.last_success = last_success
         # Mailbox position to resume from, captured by fetch_new_emails.
         self._sync_token: Optional[str] = None
 
-    def list_messages(self, page_token: Optional[str] = None, max_results: int = 100) -> Dict:
-        """List messages from inbox"""
-        params = {
-            "maxResults": max_results,
-            "labelIds": "INBOX"
-        }
+    def list_messages(self, filters: Dict, page_token: Optional[str] = None, max_results: int = 100) -> Dict:
+        """List one page of the messages matching ``filters`` (request parameters)."""
+        params = {"maxResults": max_results, **filters}
         if page_token:
             params["pageToken"] = page_token
 
@@ -110,6 +114,19 @@ class GmailClient:
                 break
         return history
     
+    def _list_all_ids(self, filters: Dict) -> List[str]:
+        """List the ids of every message matching ``filters``."""
+        email_ids = []
+        page_token = None
+        while True:
+            result = self.list_messages(filters, page_token=page_token)
+            # An empty result has no "messages" key; only nextPageToken tells
+            # whether there is more.
+            email_ids.extend(msg["id"] for msg in result.get("messages") or [])
+            page_token = result.get("nextPageToken")
+            if not page_token:
+                return email_ids
+
     def fetch_new_emails(self, last_sync_token: Optional[str] = None) -> List[str]:
         """
         Fetch new email IDs since last sync.
@@ -137,22 +154,19 @@ class GmailClient:
                     if "DRAFT" not in message.get("labelIds", [])
                 ))
 
-        # Full sync - get all emails. An empty inbox response has no
-        # "messages" key, so always advance/stop on nextPageToken instead of
-        # looping forever on the same request.
+        # Full sync: everything in the inbox.
         self._sync_token = self._get_current_history_id()
-        email_ids = []
-        page_token = None
-        while True:
-            result = self.list_messages(page_token=page_token)
-            for msg in result.get("messages") or []:
-                email_ids.append(msg["id"])
+        email_ids = self._list_all_ids({"labelIds": "INBOX"})
 
-            page_token = result.get("nextPageToken")
-            if not page_token:
-                break
+        # The incremental sync covers the whole mailbox, so when it could not
+        # continue, also catch up on mail that skipped the inbox since the last
+        # sync. Not on older mail: it was never part of the archive, and
+        # "delete after processing" would move all of it to the trash.
+        if self.last_success:
+            since = int((self.last_success - CATCH_UP_OVERLAP).timestamp())
+            email_ids += self._list_all_ids({"q": f"-in:inbox -in:drafts -in:chats after:{since}"})
 
-        return email_ids
+        return list(dict.fromkeys(email_ids))
     
     def delete_message(self, email_id: str) -> bool:
         """Delete a message by moving it to trash"""

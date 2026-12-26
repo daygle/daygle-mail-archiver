@@ -7,6 +7,7 @@ import imaplib
 import ssl
 from datetime import datetime, timezone, timedelta
 from collections import defaultdict
+from functools import partial
 
 import requests
 from sqlalchemy.exc import IntegrityError
@@ -300,7 +301,7 @@ def get_accounts():
         """
         SELECT id, name, host, port, username, password_encrypted,
                use_ssl, require_starttls, poll_interval_seconds,
-               delete_after_processing, expunge_deleted, enabled, account_type
+               delete_after_processing, expunge_deleted, enabled, account_type, last_success
         FROM fetch_accounts
         WHERE enabled = TRUE
         """
@@ -752,7 +753,8 @@ def _sync_imap_folder(conn, account, folder: str):
 
 def process_gmail_account(account):
     """Process Gmail account via API"""
-    _process_api_account(account, "gmail", "Gmail", GmailClient, "get_message_raw", "get_sync_token", "sync token")
+    client_class = partial(GmailClient, last_success=account.get("last_success"))
+    _process_api_account(account, "gmail", "Gmail", client_class, "get_message_raw", "get_sync_token", "sync token")
 
 
 def process_o365_account(account):
