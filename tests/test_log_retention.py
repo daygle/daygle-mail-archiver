@@ -4,6 +4,7 @@ import os
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from cryptography.fernet import Fernet
@@ -181,3 +182,51 @@ def test_run_retention_isolates_log_purge_failure(monkeypatch):
     assert events == ["emails"]
     assert log_calls
     assert "Failed to purge old logs" in log_calls[0][1]
+
+
+@pytest.mark.parametrize("retention_value", ["1", "invalid"])
+@pytest.mark.parametrize("purge,delete_on_server", [("false", False), ("true", True)])
+def test_expired_quarantine_is_purged_whatever_the_email_purge_does(
+    monkeypatch, purge, delete_on_server, retention_value
+):
+    """Server copies are only deleted while purging itself is enabled."""
+    settings = {
+        "enable_purge": purge,
+        "retention_value": retention_value,
+        "retention_delete_from_mail_server": "true",
+        "clamav_quarantine_retention_days": "30",
+    }
+    expired = [{"id": 4, "original_source": "a", "original_folder": "INBOX", "original_uid": 9}]
+    executed, on_server = [], []
+
+    monkeypatch.setattr(worker, "get_settings", lambda: settings)
+    monkeypatch.setattr(worker, "purge_old_logs", lambda *a: None)
+    monkeypatch.setattr(worker, "query", lambda sql, params=None: _Result(expired if "quarantined_emails" in sql else []))
+    monkeypatch.setattr(
+        worker, "execute", lambda sql, params=None: executed.append((sql, params)) or SimpleNamespace(rowcount=1)
+    )
+    monkeypatch.setattr(worker, "_delete_from_mail_servers", lambda records, *a, **k: on_server.extend(records))
+    monkeypatch.setattr(worker, "log_error", lambda *a, **k: None)
+
+    worker.run_retention()
+
+    assert [params for sql, params in executed if "DELETE FROM quarantined_emails" in sql] == [{"ids": [4]}]
+    stats = next(params for sql, params in executed if "INSERT INTO deletion_stats" in sql)
+    assert stats == {"count": 1, "deleted_from_server": delete_on_server}
+    assert on_server == (expired if delete_on_server else [])
+
+
+def test_email_purge_failure_does_not_block_the_quarantine_purge(monkeypatch):
+    purged = []
+
+    def fail(_settings):
+        raise RuntimeError("email delete failed")
+
+    monkeypatch.setattr(worker, "get_settings", dict)
+    monkeypatch.setattr(worker, "purge_old_logs", lambda *a: None)
+    monkeypatch.setattr(worker, "purge_old_emails", fail)
+    monkeypatch.setattr(worker, "purge_expired_quarantine", purged.append)
+    monkeypatch.setattr(worker, "log_error", lambda *a, **k: None)
+
+    worker.run_retention()
+    assert purged == [{}]
