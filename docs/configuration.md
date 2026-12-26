@@ -28,7 +28,11 @@ The example file is intentionally a template. Never deploy it unchanged and neve
 
 ## Configuration sources
 
-The API and worker read environment variables and the optional `daygle_mail_archiver.conf` INI file. Environment variables take precedence. Important values include:
+The API and worker read environment variables and the optional `daygle_mail_archiver.conf` INI file. Environment variables take precedence. With Docker Compose, only the variables listed in `docker-compose.yml` reach the containers; set those in the shell or in a `.env` file.
+
+Write values in the conf file as they are, without quotes. A `%` can be written as it is; `%%` also means a single `%`, so write `%%%%` for two in a row.
+
+Important values include:
 
 | Setting | Required/when used | Description |
 | --- | --- | --- |
@@ -43,6 +47,18 @@ The API and worker read environment variables and the optional `daygle_mail_arch
 | `CLAMAV_HOST`, `CLAMAV_PORT` | API/worker defaults | ClamAV service address |
 
 Database-backed settings such as scan action, scan size, quarantine retention, failure grace period, SMTP, retention, page size, and auto-logout are managed from **Global Settings** after setup.
+
+## Database login
+
+The `[database]` section sets the login of the bundled database and of the applications. The database takes the password from there each time it starts, so to change it, edit the conf file and run:
+
+```bash
+docker compose up -d --force-recreate db api worker
+```
+
+`name` and `user` are used when the database is first created; changing them later does not rename anything, and the applications can then no longer log in. If you connect with a `DB_DSN` instead, the password in the database is left alone.
+
+Versions before December 2026 ignored this section under Docker Compose, so their databases use `daygle_mail_archiver` as name and user, unless `POSTGRES_*` variables were set. Before updating from one, check that `name` and `user` in your conf file match. If they do not, the applications cannot log in after the update until you correct them; no data is lost.
 
 ## Reverse proxy and OAuth
 

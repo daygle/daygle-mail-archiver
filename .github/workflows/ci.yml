@@ -107,3 +107,12 @@ jobs:
         # update.sh re-runs schema.sql on every update, so a second apply must
         # succeed with no errors. ON_ERROR_STOP=1 fails the job on any error.
         run: psql -v ON_ERROR_STOP=1 -f db/schema.sql
+
+  database-login:
+    name: Database login from the conf file
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Start the database container and log in
+        run: tests/database_login.sh

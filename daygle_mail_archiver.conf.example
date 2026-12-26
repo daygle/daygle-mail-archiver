@@ -8,11 +8,16 @@
 #   cp daygle_mail_archiver.conf.example daygle_mail_archiver.conf
 #   # Edit daygle_mail_archiver.conf with your settings
 #   docker compose up -d --build
+#
+# Write every value as it is, without quotes. Exception: "%%" means a single "%".
 # ============================================
 
 [database]
 # PostgreSQL Database Configuration
-# These settings configure both the database container and application connections
+# These settings configure both the database container and application connections.
+# A changed password takes effect after:
+#   docker compose up -d --force-recreate db api worker
+# Do not change name and user once the database exists: that does not rename them.
 name = daygle_mail_archiver
 user = daygle_mail_archiver
 password = change_me

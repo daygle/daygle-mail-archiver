@@ -96,17 +96,11 @@ load_config() {
     log_info "Loading configuration from $(basename "$conf_file")..."
     DB_NAME=$(read_db_option "$conf_file" name)
     DB_USER=$(read_db_option "$conf_file" user)
-    DB_PASS=$(read_db_option "$conf_file" password)
-    if [ -z "$DB_NAME" ] || [ -z "$DB_USER" ] || [ -z "$DB_PASS" ]; then
+    if [ -z "$DB_NAME" ] || [ -z "$DB_USER" ]; then
         log_error "Required database configuration not found"
-        log_info "Please ensure your daygle_mail_archiver.conf file contains: name, user, password in [database] section"
+        log_info "Please ensure your daygle_mail_archiver.conf file contains: name and user in [database] section"
         exit 1
     fi
-
-    # Export for docker-compose
-    export POSTGRES_DB="$DB_NAME"
-    export POSTGRES_USER="$DB_USER"
-    export POSTGRES_PASSWORD="$DB_PASS"
 }
 
 # Function to create backup
@@ -329,6 +323,20 @@ restore() {
         fi
         cp "$restored_conf" "$ROOT_DIR/daygle_mail_archiver.conf"
         log_success "Configuration file restored"
+
+        # The database applies the restored password when it starts
+        log_info "Restarting the database..."
+        $DOCKER_COMPOSE restart db
+        local attempts=0
+        until $DOCKER_COMPOSE exec -T db pg_isready -q -U "$DB_USER" -d "$DB_NAME" < /dev/null; do
+            if [ $attempts -ge 30 ]; then
+                log_error "The database did not become ready in time"
+                log_info "Check its logs, then start the system with: $DOCKER_COMPOSE up -d"
+                exit 1
+            fi
+            sleep 2
+            attempts=$((attempts + 1))
+        done
     fi
 
     log_info "Starting the API and worker..."
