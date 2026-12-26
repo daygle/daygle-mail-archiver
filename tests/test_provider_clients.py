@@ -9,6 +9,7 @@ Run with:  python -m pytest tests/ -v
 """
 
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -229,6 +230,51 @@ def test_gmail_stale_history_falls_back_to_full_sync(fake_get):
     )
     ids = client.fetch_new_emails("stale-history-id")
     assert ids == ["g1", "g2"]
+
+
+class _GmailMailbox:
+    """Answers message listings and records the filters of each request."""
+
+    def __init__(self, inbox, elsewhere):
+        self.pages = {"inbox": inbox, "elsewhere": elsewhere}
+        self.requests = []
+
+    def __call__(self, url, headers=None, params=None, timeout=None):
+        if url.endswith("/history"):
+            raise _FakeHTTPError(404)
+        if url.endswith("/profile"):
+            return _Resp({"historyId": "900"})
+        assert url.endswith("/messages")
+        self.requests.append(params)
+        pages = self.pages["inbox" if params.get("labelIds") == "INBOX" else "elsewhere"]
+        index = int(params.get("pageToken", 0))
+        result = {"messages": [{"id": email_id} for email_id in pages[index]]} if pages[index] else {}
+        if index + 1 < len(pages):
+            result["nextPageToken"] = str(index + 1)
+        return _Resp(result)
+
+
+def test_gmail_expired_history_also_catches_up_outside_the_inbox(monkeypatch):
+    """Mail filtered straight to a label must not be lost with the position."""
+    mailbox = _GmailMailbox(inbox=[["g1"], ["g2"]], elsewhere=[["f1", "g2"], ["f2"]])
+    monkeypatch.setattr(requests, "get", mailbox)
+    last_success = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
+    client = GmailClient("token", last_success)
+
+    assert client.fetch_new_emails("expired") == ["g1", "g2", "f1", "f2"]
+    assert client.get_sync_token() == "900"
+
+    searches = [params["q"] for params in mailbox.requests if "q" in params]
+    since = int(datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc).timestamp())
+    assert searches == [f"-in:inbox -in:drafts -in:chats after:{since}"] * 2
+
+
+def test_gmail_first_sync_only_reads_the_inbox(monkeypatch):
+    """With "delete after processing" anything listed here ends up in the trash."""
+    mailbox = _GmailMailbox(inbox=[["g1"]], elsewhere=[["old"]])
+    monkeypatch.setattr(requests, "get", mailbox)
+    assert GmailClient("token").fetch_new_emails(None) == ["g1"]
+    assert all(params.get("labelIds") == "INBOX" for params in mailbox.requests)
 
 
 def test_gmail_get_message_raw_base64url(fake_get):
