@@ -22,6 +22,10 @@ Users with `view_quarantine` can browse quarantine records. Depending on assigne
 
 Restores and deletes are protected by server-side permission checks. A restore conflict leaves the quarantine record intact rather than overwriting an existing archive message.
 
+## Automatic cleanup
+
+Quarantined messages are deleted once **Quarantine Retention (days)** has passed, whether or not automatic email purging is enabled. This includes messages quarantined by hand; restore the ones you want to keep. Copies on the mail server are only deleted when both automatic purging and deletion from the mail server are enabled.
+
 ## Deduplication and metadata
 
 Quarantines are unique by `(original_source, original_folder, original_uid)` when the UID is non-null. This prevents a fetch-state reset or retry from creating duplicate quarantine rows for the same provider message. Legacy duplicates are cleaned deterministically during schema application.

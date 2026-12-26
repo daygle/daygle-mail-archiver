@@ -1059,6 +1059,22 @@ def run_retention():
         purge_old_emails(settings)
     except Exception as e:
         log_error("Worker", f"Unexpected error during retention purge: {e}")
+    try:
+        purge_expired_quarantine(settings)
+    except Exception as e:
+        log_error("Quarantine", f"Failed to purge quarantined emails: {e}")
+
+
+def _get_accounts_by_name():
+    """Return every fetch account by name, for deletion on the mail servers."""
+    accounts = query(
+        """
+        SELECT id, name, account_type, host, port, username, password_encrypted,
+               use_ssl, require_starttls
+        FROM fetch_accounts
+        """
+    ).mappings().all()
+    return {account["name"]: account for account in accounts}
 
 
 def purge_old_emails(settings=None):
@@ -1094,17 +1110,7 @@ def purge_old_emails(settings=None):
         # Further back than datetime can express: nothing can be that old.
         cutoff = datetime.min.replace(tzinfo=timezone.utc)
 
-    # Account lookup for mail-server deletion (also used by the quarantine purge)
-    accounts_by_name = {}
-    if delete_from_mail_server:
-        accounts = query(
-            """
-            SELECT id, name, account_type, host, port, username, password_encrypted,
-                   use_ssl, require_starttls
-            FROM fetch_accounts
-            """
-        ).mappings().all()
-        accounts_by_name = {acc["name"]: acc for acc in accounts}
+    accounts_by_name = _get_accounts_by_name() if delete_from_mail_server else {}
 
     # Delete expired emails in batches so a very large archive is drained over a
     # few cycles instead of loading every expired row into memory at once.
@@ -1165,61 +1171,76 @@ def purge_old_emails(settings=None):
         )
         log_error("Retention", f"Purged {total_deleted} old emails (delete_from_server={delete_from_mail_server})", level="info")
 
-    # Purge expired quarantined emails. expires_at already includes the retention
-    # period; records without one (manual quarantine) expire that many days after
-    # they were quarantined.
+
+def purge_expired_quarantine(settings=None):
+    """Delete quarantined emails whose own retention period is over.
+
+    Runs even when purging of archived emails is off. Copies on the mail server
+    are only deleted when that purging is on too: the option belongs to it, so
+    it must not take effect on its own.
+    """
+    if settings is None:
+        settings = get_settings()
+
+    delete_from_mail_server = (
+        settings.get("enable_purge", "false").lower() == "true"
+        and settings.get("retention_delete_from_mail_server", "false").lower() == "true"
+    )
+    now = datetime.now(timezone.utc)
     try:
-        try:
-            retention_days = int(settings.get('clamav_quarantine_retention_days', '90'))
-            if retention_days < 1:
-                raise ValueError("retention must be at least one day")
-            quarantine_cutoff = now - timedelta(days=retention_days)
-        except (TypeError, ValueError, OverflowError):
-            retention_days = 90
-            quarantine_cutoff = now - timedelta(days=retention_days)
+        retention_days = int(settings.get("clamav_quarantine_retention_days", "90"))
+        if retention_days < 1:
+            raise ValueError("retention must be at least one day")
+        cutoff = now - timedelta(days=retention_days)
+    except (TypeError, ValueError, OverflowError):
+        retention_days = 90
+        cutoff = now - timedelta(days=retention_days)
 
-        expired_sql = "(expires_at < :now OR (expires_at IS NULL AND quarantined_at < :cutoff))"
-        expired_params = {"now": now, "cutoff": quarantine_cutoff}
+    # expires_at already includes the retention period; records without one
+    # (manual quarantine) expire that many days after they were quarantined.
+    expired = query(
+        """
+        SELECT id, original_source, original_folder, original_uid
+        FROM quarantined_emails
+        WHERE expires_at < :now OR (expires_at IS NULL AND quarantined_at < :cutoff)
+        """,
+        {"now": now, "cutoff": cutoff},
+    ).mappings().all()
+    if not expired:
+        return
 
-        quarantined_to_delete = query(
-            f"""
-            SELECT id, original_source, original_folder, original_uid
-            FROM quarantined_emails
-            WHERE {expired_sql}
-            """,
-            expired_params,
-        ).mappings().all()
+    if delete_from_mail_server:
+        _delete_from_mail_servers(
+            expired,
+            _get_accounts_by_name(),
+            source_key="original_source",
+            folder_key="original_folder",
+            uid_key="original_uid",
+        )
 
-        if quarantined_to_delete:
-            # Delete from mail servers if retention IMAP deletion is enabled
-            if delete_from_mail_server:
-                _delete_from_mail_servers(
-                    quarantined_to_delete,
-                    accounts_by_name,
-                    source_key="original_source",
-                    folder_key="original_folder",
-                    uid_key="original_uid",
-                )
+    deleted = execute(
+        "DELETE FROM quarantined_emails WHERE id = ANY(:ids)",
+        {"ids": [row["id"] for row in expired]},
+    ).rowcount
+    if not deleted:
+        return
 
-            deleted = execute(
-                "DELETE FROM quarantined_emails WHERE id = ANY(:ids)",
-                {"ids": [row["id"] for row in quarantined_to_delete]},
-            ).rowcount
+    execute(
+        """
+        INSERT INTO deletion_stats (deletion_date, deletion_type, count, deleted_from_mail_server)
+        VALUES (CURRENT_DATE, 'quarantine', :count, :deleted_from_server)
+        ON CONFLICT (deletion_date, deletion_type, deleted_from_mail_server)
+        DO UPDATE SET count = deletion_stats.count + EXCLUDED.count
+        """,
+        {"count": deleted, "deleted_from_server": delete_from_mail_server},
+    )
+    log_error(
+        "Quarantine",
+        f"Purged {deleted} expired quarantined emails (retention {retention_days} days, "
+        f"delete_from_server={delete_from_mail_server})",
+        level="info",
+    )
 
-            if deleted:
-                # Track quarantined email deletions
-                execute(
-                    """
-                    INSERT INTO deletion_stats (deletion_date, deletion_type, count, deleted_from_mail_server)
-                    VALUES (CURRENT_DATE, 'quarantine', :count, :deleted_from_server)
-                    ON CONFLICT (deletion_date, deletion_type, deleted_from_mail_server)
-                    DO UPDATE SET count = deletion_stats.count + EXCLUDED.count
-                    """,
-                    {"count": deleted, "deleted_from_server": delete_from_mail_server},
-                )
-                log_error('Quarantine', f'Purged {deleted} quarantined emails older than {retention_days} days (delete_from_server={delete_from_mail_server})', level='info')
-    except Exception as e:
-        log_error('Quarantine', f'Failed to purge quarantined emails: {e}')
 
 def main_loop():
     # Track last processing time for each account
