@@ -541,12 +541,12 @@ def test_list_emails_no_signature_rows_short_circuit(monkeypatch):
     _grant(monkeypatch, ["view_emails"])
     sig = compute_signature(b"raw bytes")
     rows = [
-        {  # signature NULL -> no_signature, and the SQL CASE leaves raw NULL
+        {  # signature NULL -> no_signature, without reading the message
             "id": 1, "source": "acct", "folder": "INBOX", "uid": 1,
             "subject": "legacy", "sender": "a@b.c", "recipients": "x@y.z",
             "date": None, "created_at": None, "virus_scanned": True,
             "virus_detected": False, "virus_name": None, "scan_timestamp": None,
-            "signature": None, "raw_email": None, "compressed": None,
+            "signature": None, "row_version": "700",
         },
         {  # signature present -> integrity ok
             "id": 2, "source": "acct", "folder": "INBOX", "uid": 2,
@@ -554,10 +554,16 @@ def test_list_emails_no_signature_rows_short_circuit(monkeypatch):
             "date": None, "created_at": None, "virus_scanned": True,
             "virus_detected": False, "virus_name": None,
             "scan_timestamp": datetime(2026, 8, 6, 15, 30, tzinfo=timezone.utc),
-            "signature": sig, "raw_email": gzip.compress(b"raw bytes"), "compressed": True,
+            "signature": sig, "row_version": "701",
         },
     ]
     monkeypatch.setattr(emails_mod, "query", _list_emails_fake_query(rows))
+
+    def stored_message(sql, params=None):
+        assert params == {"id": 2}
+        return FakeResult([{"signature": sig, "raw_email": gzip.compress(b"raw bytes"), "compressed": True}])
+
+    monkeypatch.setattr("src.utils.integrity.query", stored_message)
     # Column-visibility prefs run through table_prefs' own query hook.
     monkeypatch.setattr(table_prefs_mod, "query", lambda sql, params=None: FakeResult([]))
     monkeypatch.setattr(

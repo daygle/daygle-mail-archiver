@@ -381,15 +381,13 @@ def test_list_quarantine_short_circuits_no_signature_rows(monkeypatch):
         "date": None, "subject": "legacy", "sender": "a@b.c",
         "recipients": "x@y.z", "virus_name": None,
         "quarantined_at": None, "expires_at": None, "signature": None,
-        "raw_email": None, "compressed": None,
+        "row_version": "700",
     }]
     monkeypatch.setattr(quarantine_mod, "query", _list_fake_query(rows, captured))
     # Column-visibility prefs run through table_prefs' own query hook.
     monkeypatch.setattr("src.utils.table_prefs.query", lambda sql, params=None: FakeResult([]))
-    # decrypt/decompress/hash must never run for signature-less rows
-    monkeypatch.setattr(quarantine_mod, "_decrypt_quarantine_raw", _boom("decrypt"))
-    monkeypatch.setattr(quarantine_mod, "decompress", _boom("decompress"))
-    monkeypatch.setattr(quarantine_mod, "compute_signature", _boom("compute_signature"))
+    # Signature-less messages must not even be read
+    monkeypatch.setattr("src.utils.integrity.query", _boom("reading the message"))
 
     response = quarantine_mod.list_quarantine(_req(), page=1)
     assert response.status_code == 200
@@ -397,7 +395,7 @@ def test_list_quarantine_short_circuits_no_signature_rows(monkeypatch):
     assert "No Sig" in html
 
     list_sql = next(s for s in captured if "FROM quarantined_emails" in s and "LIMIT" in s)
-    assert "CASE WHEN signature IS NOT NULL THEN raw_email" in list_sql
+    assert "raw_email" not in list_sql
 
 
 # ---------------------------------------------------------------------------
