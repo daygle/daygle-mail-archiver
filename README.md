@@ -176,6 +176,7 @@ Stay informed about critical system events with the built-in alert system:
 - **Severity controls**: Configure `error`, `warning`, `info`, or `success` severity per trigger
 - **In-app alerts**: View and acknowledge alerts from the Alerts page
 - **Account sync alerts**: Raised when an account fails to sync twice in a row, then once a day until it recovers
+- **Low disk space alerts**: Raised when the database disk has less than 10% free (at most 20 GB), then once a day until space is freed
 - **Repeated alerts**: The worker emails the first alert of a kind immediately and combines repeats into one summary at most every 15 minutes
 - **Email delivery**: Separate from alert creation; eligible enabled users with the required permission, an email address, and notifications enabled can receive email alerts
 - **Trigger-aware callers**: Provider, ClamAV, quarantine, and other alert-producing workflows use the configured trigger settings

@@ -67,6 +67,10 @@ IMAP connections verify the server certificate, for both SSL and STARTTLS. If yo
       - ./certs:/certs:ro
 ```
 
+## Low disk space alert
+
+The worker checks the disk that holds the database every five minutes and raises an alert when less than 10% (at most 20 GB) is free. `docker-compose.yml` mounts the `db_data` volume into the worker read-only for this. If you replace that volume, for example with a folder on another disk, change both the `db` and the `worker` entry. If PostgreSQL runs on a different server, remove the worker's mount; the alert then covers the worker's own disk only, so monitor the database server separately.
+
 ## Backups and updates
 
 Backups include a PostgreSQL dump and `daygle_mail_archiver.conf`, which means they contain email data, database credentials, and encryption keys. Restrict access and test restores on a non-production system.
