@@ -37,6 +37,15 @@ DEFAULT_LOG_RETENTION_DAYS = 0
 MAX_LOG_RETENTION_DAYS = 36500
 LOG_PURGE_MAX_BATCHES = 10
 
+# An account that fails once has often recovered by the next poll, so the alert
+# waits for a second failure in a row. While the account keeps failing the alert
+# is repeated, in case the first one was missed or its email could not be sent.
+SYNC_FAILURES_BEFORE_ALERT = 2
+SYNC_ALERT_REPEAT_SECONDS = 24 * 60 * 60
+
+# account_id -> [failed syncs in a row, time.monotonic() of the last alert or None]
+_sync_failures = {}
+
 
 def stable_uid(email_id: str) -> int:
     """Derive a stable, non-negative synthetic UID from a provider message id.
@@ -544,6 +553,33 @@ Action Taken: {action}"""
 
     return True
 
+def _record_sync_failure(account, error: Exception):
+    """Count a failed sync and raise an alert when the account stays broken."""
+    failure = _sync_failures.setdefault(account["id"], [0, None])
+    failure[0] += 1
+    count, last_alert = failure
+    now = time.monotonic()
+    if count < SYNC_FAILURES_BEFORE_ALERT:
+        return
+    if last_alert is not None and now - last_alert < SYNC_ALERT_REPEAT_SECONDS:
+        return
+
+    failure[1] = now
+    create_alert(
+        "error",
+        "Account Sync Failed",
+        f"Account '{account['name']}' did not sync completely: {str(error)[:500]}",
+        f"Account type: {account.get('account_type', 'imap')}\nFailed syncs in a row: {count}",
+        "account_sync_error",
+    )
+
+
+def _forget_inactive_accounts(accounts):
+    """Drop failure counts of accounts that were disabled or deleted."""
+    for account_id in _sync_failures.keys() - {account["id"] for account in accounts}:
+        del _sync_failures[account_id]
+
+
 def process_account(account):
     account_id = account["id"]
     name = account["name"]
@@ -563,11 +599,13 @@ def process_account(account):
             raise ValueError(f"Unknown account type: {account_type}")
         
         update_success(account_id)
+        _sync_failures.pop(account_id, None)
 
     except Exception as e:
         msg = f"Error processing account {account_id}: {e}"
         log_error(source, msg)
         update_error(account_id, msg)
+        _record_sync_failure(account, e)
 
 
 def _is_transient_network_error(error: Exception) -> bool:
@@ -1187,6 +1225,7 @@ def main_loop():
             # cannot permanently break Gmail/O365 accounts until a restart.
             _ensure_worker_schema()
             accounts = get_accounts()
+            _forget_inactive_accounts(accounts)
         except Exception as e:
             # A database outage must not kill the worker; keep polling.
             log_error("Worker", f"Failed to load fetch accounts: {e}")

@@ -4,6 +4,7 @@ import os
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import requests
@@ -301,3 +302,73 @@ def test_oversize_message_is_archived_unscanned(monkeypatch):
 def test_certificate_errors_are_not_retried():
     assert not worker._is_transient_network_error(worker.ssl.SSLCertVerificationError("self-signed"))
     assert worker._is_transient_network_error(ConnectionResetError())
+
+
+@pytest.fixture
+def sync(monkeypatch):
+    """Drive process_account with a controllable outcome, clock and alert log."""
+    state = SimpleNamespace(error=None, now=1000.0, alerts=[])
+
+    def process(account):
+        if state.error:
+            raise state.error
+
+    def run(times=1, account_id=1):
+        for _ in range(times):
+            worker.process_account({"id": account_id, "name": "acct", "account_type": "imap"})
+
+    for name in ("update_heartbeat", "update_success", "update_error", "log_error"):
+        monkeypatch.setattr(worker, name, lambda *a, **k: None)
+    monkeypatch.setattr(worker, "process_imap_account", process)
+    monkeypatch.setattr(worker, "create_alert", lambda *args: state.alerts.append(args))
+    monkeypatch.setattr(worker.time, "monotonic", lambda: state.now)
+    monkeypatch.setattr(worker, "_sync_failures", {})
+    state.run = run
+    return state
+
+
+def test_account_sync_alert_waits_for_a_second_failure_and_is_not_repeated(sync):
+    sync.error = RuntimeError("login refused")
+    sync.run()
+    assert sync.alerts == []
+    sync.run(5)
+
+    assert len(sync.alerts) == 1
+    alert_type, _title, message, _details, trigger_key = sync.alerts[0]
+    assert (alert_type, trigger_key) == ("error", "account_sync_error")
+    assert "acct" in message and "login refused" in message
+
+
+def test_account_sync_alert_is_repeated_daily_while_the_account_fails(sync):
+    sync.error = RuntimeError("down")
+    sync.run(3)
+    sync.now += worker.SYNC_ALERT_REPEAT_SECONDS
+    sync.run(2)
+    assert len(sync.alerts) == 2
+
+
+def test_recovery_resets_the_account_sync_alert(sync):
+    for _ in range(2):
+        sync.error = RuntimeError("down")
+        sync.run()
+        sync.error = None
+        sync.run()
+    assert sync.alerts == []
+
+    sync.error = RuntimeError("down")
+    sync.run(2)
+    sync.error = None
+    sync.run()
+    sync.error = RuntimeError("down")
+    sync.run(2)
+    assert len(sync.alerts) == 2
+
+
+def test_accounts_are_counted_separately_and_forgotten_when_disabled(sync):
+    sync.error = RuntimeError("down")
+    sync.run(account_id=1)
+    sync.run(account_id=2)
+    assert sync.alerts == []
+
+    worker._forget_inactive_accounts([{"id": 2}])
+    assert list(worker._sync_failures) == [2]
