@@ -1386,7 +1386,7 @@ def export_emails(request: Request, q: str = Form(None), account: str = Form(Non
         last_id = 0
         while True:
             batch = query(
-                f"SELECT id, raw_email, compressed FROM emails {where_sql} AND id > :last_id ORDER BY id LIMIT :batch",
+                f"SELECT id, source, folder, subject, raw_email, compressed FROM emails {where_sql} AND id > :last_id ORDER BY id LIMIT :batch",
                 {**params, "last_id": last_id, "batch": EXPORT_BATCH},
             ).mappings().all()
             if not batch:
@@ -1394,6 +1394,42 @@ def export_emails(request: Request, q: str = Form(None), account: str = Form(Non
             for r in batch:
                 yield r
             last_id = batch[-1]["id"]
+
+    exported = 0
+    skipped = []
+
+    def iter_messages():
+        """Yield ``(id, raw bytes)``; one unreadable message must not fail the export."""
+        nonlocal exported
+        for r in iter_rows():
+            try:
+                raw = decompress(r["raw_email"], r["compressed"]) if r["raw_email"] is not None else None
+                reason = "no stored content"
+            except Exception:
+                raw, reason = None, "stored content is damaged"
+            if raw is None:
+                subject = " ".join((r["subject"] or "").split()) or "no subject"
+                skipped.append(f"Email {r['id']} ({r['source']} / {r['folder']}): {subject} - {reason}")
+                continue
+            exported += 1
+            yield r["id"], raw
+
+    def finish(kind):
+        """Record the result; the skipped messages are shown on the next page."""
+        log("info", "Export", f"User '{username}' exported {exported} email(s) as {kind}", "")
+        if skipped:
+            log(
+                "error",
+                "Export",
+                f"{len(skipped)} email(s) could not be read and were left out of an export",
+                "\n".join(skipped[:500]),
+            )
+            flash(
+                request,
+                f"{exported} email(s) exported; {len(skipped)} could not be read and were left out. "
+                "They are listed in the logs.",
+                "warning" if exported else "error",
+            )
 
     def stream_file(spool):
         try:
@@ -1412,11 +1448,13 @@ def export_emails(request: Request, q: str = Form(None), account: str = Form(Non
     spool = tempfile.SpooledTemporaryFile(max_size=64 * 1024 * 1024)
     try:
         if format == "mbox":
-            for r in iter_rows():
-                raw = decompress(r["raw_email"], r["compressed"]) if r["raw_email"] is not None else b""
+            for _id, raw in iter_messages():
                 _write_mbox_message(spool, raw)
 
-            log("info", "Export", f"User '{username}' exported emails as mbox", "")
+            finish("mbox")
+            if not exported:
+                spool.close()
+                return RedirectResponse("/emails", status_code=303)
             return StreamingResponse(
                 stream_file(spool),
                 media_type="application/mbox",
@@ -1424,11 +1462,15 @@ def export_emails(request: Request, q: str = Form(None), account: str = Form(Non
             )
 
         with zipfile.ZipFile(spool, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            for r in iter_rows():
-                raw = decompress(r["raw_email"], r["compressed"]) if r["raw_email"] is not None else b""
-                zf.writestr(f"email-{r['id']}.eml", raw)
+            for email_id, raw in iter_messages():
+                zf.writestr(f"email-{email_id}.eml", raw)
+            if skipped:
+                zf.writestr("export-errors.txt", "These emails could not be exported:\n\n" + "\n".join(skipped) + "\n")
 
-        log("info", "Export", f"User '{username}' exported emails", "")
+        finish("zip")
+        if not exported:
+            spool.close()
+            return RedirectResponse("/emails", status_code=303)
         return StreamingResponse(
             stream_file(spool),
             media_type="application/zip",
