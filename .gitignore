@@ -68,3 +68,11 @@ pip-delete-this-directory.txt
 # Ignore dev-only helpers
 # new dev helper folder
 /scripts-development/
+
+# Secrets and private keys
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
