@@ -3,8 +3,10 @@ version: 2
 # Dependency update policy for this project.
 #
 # Pip: each service pins its own requirements file (api/, worker/). The dev
-# requirements at the repo root pull in api/requirements.txt via `-r`, so it is
-# deliberately not listed here to avoid duplicate PRs for the same packages.
+# requirements at the repo root pull in api/requirements.txt via `-r`, so the
+# root entry uses an `allow` list naming only the dev tools; without it, every
+# api/ package would get a duplicate PR. A tool added to requirements-dev.txt
+# must be added to that list too.
 # Docker: Dependabot's docker ecosystem only parses Dockerfiles and Kubernetes
 # manifests, so it is configured per service directory (api/, worker/). The
 # postgres and clamav image tags pinned in docker-compose.yml are not visible to
@@ -35,6 +37,22 @@ updates:
     labels: [dependencies, python]
     commit-message:
       prefix: "pip(worker)"
+
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Etc/UTC
+    open-pull-requests-limit: 3
+    allow:
+      - dependency-name: pytest
+      - dependency-name: ruff
+      - dependency-name: pip-audit
+    labels: [dependencies, python]
+    commit-message:
+      prefix: "pip(dev)"
 
   - package-ecosystem: docker
     directory: /api
