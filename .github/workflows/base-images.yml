@@ -1,4 +1,4 @@
-name: Base image updates
+name: Base Image Updates
 
 # Dependabot's docker ecosystem only reads Dockerfiles and Kubernetes
 # manifests, so it cannot see the PostgreSQL and ClamAV tags pinned in

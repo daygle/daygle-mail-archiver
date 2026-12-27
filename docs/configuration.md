@@ -124,7 +124,7 @@ python3 check_base_images.py            # summary table; exit 1 when a bump is d
 python3 check_base_images.py --verbose  # also print the newest release found
 ```
 
-Exit codes: `0` everything tracks the newest release, `1` a tag can be bumped, `2` the check could not run (usually Docker Hub unreachable, or the compose file could not be parsed). A red **Base image updates** run means the same thing as exit `1`; the table is repeated in the run summary.
+Exit codes: `0` everything tracks the newest release, `1` a tag can be bumped, `2` the check could not run (usually Docker Hub unreachable, or the compose file could not be parsed). A red **Base Image Updates** run means the same thing as exit `1`; the table is repeated in the run summary.
 
 The check reports two kinds of drift:
 

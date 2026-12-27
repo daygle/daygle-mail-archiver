@@ -264,7 +264,7 @@ Dependabot cannot see the image tags in `docker-compose.yml`: its `docker` ecosy
 python3 check_base_images.py
 ```
 
-The check exits non-zero when a tag can be bumped, and `.github/workflows/base-images.yml` runs it every Monday at 06:00 UTC, so a red **Base image updates** run is the reminder to bump. Fixing it is a tag change plus a pull:
+The check exits non-zero when a tag can be bumped, and `.github/workflows/base-images.yml` runs it every Monday at 06:00 UTC, so a red **Base Image Updates** run is the reminder to bump. Fixing it is a tag change plus a pull:
 
 ```yaml
 # docker-compose.yml
