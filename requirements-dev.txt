@@ -2,5 +2,5 @@
 # Runtime dependencies are pinned in api/requirements.txt and worker/requirements.txt.
 -r api/requirements.txt
 pytest==9.2.0
-ruff==0.16.1
+ruff==0.17.8
 pip-audit==2.10.1
